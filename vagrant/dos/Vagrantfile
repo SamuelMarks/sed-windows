@@ -705,6 +705,18 @@ module MSDOSOpenWatcomCI
             end
             dos_args << prg_arg
             idx += 1
+          elsif raw_stem == "SED" && arg.upcase == "SEDRNG.SED"
+            rng_upload = "#{dos_dir}#{bs}SEDRNG.SED"
+            rng_arg    = is_v4 ? rng_upload : "SEDRNG.SED"
+            Tempfile.create(["sedrng", ".sed"]) do |tf|
+              tf.binmode
+              tf.write("1,2s/a/A/gp#{crlf}")
+              tf.flush
+              comm.fast_upload_file!(tf.path, rng_upload)
+              drain_v1.call
+            end
+            dos_args << rng_arg
+            idx += 1
           elsif raw_stem == "SED" && arg.upcase == "SEDIN.TXT"
             in_upload = "#{dos_dir}#{bs}SEDIN.TXT"
             in_arg    = is_v4 ? in_upload : "SEDIN.TXT"
@@ -918,11 +930,6 @@ module MSDOSOpenWatcomCI
     ]
     if ENV["AUTO_WIN_MSVC_DIR"] && !ENV["AUTO_WIN_MSVC_DIR"].strip.empty?
       cmake_cmd << "-DAUTO_WIN_MSVC_DIR=#{ENV['AUTO_WIN_MSVC_DIR'].tr(BS, '/')}"
-    else
-      sibling_awm = File.expand_path("../auto-win-msvc", project_dir)
-      if File.exist?(File.join(sibling_awm, "CMakeLists.txt"))
-        cmake_cmd << "-DAUTO_WIN_MSVC_DIR=#{sibling_awm.tr(BS, '/')}"
-      end
     end
 
     machine.ui.info("==> [CMake] Configuring sed-windows (#{project_dir}) with OpenWatcom v2 for MS-DOS #{dos_version} (#{machine_name})...")

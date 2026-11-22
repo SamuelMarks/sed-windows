@@ -470,6 +470,19 @@ static int test_upstream_sha256_manifest(void) {
    * manifest count and first entry are still verified. */
   SED_CHECK(SED_UPSTREAM_FILE_COUNT > 0U);
   SED_CHECK(g_sed_upstream_manifest[0].rel_path != NULL);
+#if !defined(SED_MANIFEST_SYNTAX_CHECK_ONLY)
+  {
+    const char *sed_in = "foo\r\nabba\r\nabc\r\n";
+    const char *sed_prg = "s/foo/FROM_PRG/g\r\n";
+    const char *sed_rng = "1,2s/a/A/gp\r\n";
+    SED_CHECK_INT_EQ(SED_TEST_OK,
+                     sed_test_write_file("SEDIN.TXT", sed_in, strlen(sed_in)));
+    SED_CHECK_INT_EQ(SED_TEST_OK, sed_test_write_file("SEDPRG.SED", sed_prg,
+                                                      strlen(sed_prg)));
+    SED_CHECK_INT_EQ(SED_TEST_OK, sed_test_write_file("SEDRNG.SED", sed_rng,
+                                                      strlen(sed_rng)));
+  }
+#endif
   return 0;
 #else
   size_t i;

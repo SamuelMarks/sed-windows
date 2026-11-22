@@ -208,6 +208,23 @@ int sed_hook_fclose(FILE *stream) {
   return rc;
 }
 
+#if defined(__WATCOMC__)
+/**
+ * @brief Creates an MS-DOS 1.25-safe 8.3 temporary file under OpenWatcom.
+ * @param[in,out] tmpl Mutable template path ending in XXXXXX.
+ * @param[in] flags Extra open flags.
+ * @return Open file descriptor or -1 on error.
+ */
+extern int sed_watcom_mkostemp(char *tmpl, int flags);
+/**
+ * @brief Atomically renames or overwrites a file across MS-DOS 1.25/2.0/4.0.
+ * @param[in] oldpath Source path.
+ * @param[in] newpath Destination path.
+ * @return 0 on success, -1 on error.
+ */
+extern int sed_watcom_rename(const char *oldpath, const char *newpath);
+#endif
+
 /**
  * @brief Intercepts mkostemp() inside libsed_testable for temp-file fault
  * injection.
@@ -220,7 +237,11 @@ int sed_hook_mkostemp(char *tmpl, int flags) {
     errno = EACCES;
     return -1;
   }
+#if defined(__WATCOMC__)
+  return sed_watcom_mkostemp(tmpl, flags);
+#else
   return posix_mkostemp(tmpl, flags);
+#endif
 }
 
 /**
@@ -235,7 +256,11 @@ int sed_hook_rename(const char *oldpath, const char *newpath) {
     errno = EXDEV;
     return -1;
   }
+#if defined(__WATCOMC__)
+  return sed_watcom_rename(oldpath, newpath);
+#else
   return posix_rename(oldpath, newpath);
+#endif
 }
 
 /**

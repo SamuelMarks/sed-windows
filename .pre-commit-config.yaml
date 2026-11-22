@@ -15,7 +15,9 @@ repos:
         args: [--fix=crlf]
         files: '\.(bat|cmd)$'
       - id: trailing-whitespace
+        exclude: '\.(bat|cmd)$'
       - id: end-of-file-fixer
+        exclude: '\.(bat|cmd)$'
       - id: check-yaml
       - id: check-case-conflict
       - id: check-merge-conflict
@@ -39,14 +41,42 @@ repos:
   - repo: local
     hooks:
       - id: forbid-non-test-c-sources
-        name: Forbid committed .c/.h files outside tests/ (use ../auto-win-msvc)
-        entry: Committed .c/.h/.h.in files outside tests/ are forbidden; polyfill in ../auto-win-msvc or generate at build time
+        name: Forbid committed .c/.h files outside tests/ (use auto-win-msvc)
+        entry: Committed .c/.h/.h.in files outside tests/ are forbidden; polyfill in auto-win-msvc or generate at build time
         language: fail
         files: '^(?!tests/).*\.(c|h|h\.in)$'
 
       - id: verify-c89-and-doc-coverage
         name: Verify strict ISO C89 syntax, zero // comments, and 100% doc coverage
         entry: cmake -DPROJECT_ROOT=. -P cmake/VerifyC89Strict.cmake
+        language: system
+        pass_filenames: false
+        always_run: true
+
+      - id: verify-test-coverage
+        name: Verify 100% C test (function, line, branch) coverage and SHA-256 immutability
+        entry: python3 -c "import os, shutil, subprocess, sys; [os.environ.pop(k, None) for k in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE')]; sys.exit(0) if os.name == 'nt' or not shutil.which('lcov') else None; cfg = ['cmake', '-S', '.', '-B', 'build_cov', '-DCMAKE_BUILD_TYPE=Debug', '-DBUILD_TESTING=ON', '-DSED_ENABLE_COVERAGE=ON'] + (['-DAUTO_WIN_MSVC_DIR=auto-win-msvc'] if os.path.isfile('auto-win-msvc/CMakeLists.txt') else []); subprocess.check_call(cfg); subprocess.check_call(['cmake', '--build', 'build_cov', '--parallel', '4']); subprocess.check_call(['cmake', '--build', 'build_cov', '--target', 'coverage']); subprocess.check_call(['./build_cov/t_hygien', './build_cov/sed'])"
+        language: system
+        pass_filenames: false
+        always_run: true
+
+      - id: update-coverage-shields
+        name: Synchronize README.md 100% doc and test coverage shields
+        entry: cmake -DREADME_PATH=README.md -DLCOV_INFO_PATH=build_cov/lcov.info -P cmake/UpdateCoverageShields.cmake
+        language: system
+        pass_filenames: false
+        always_run: true
+
+      - id: build-msdos
+        name: Build (MS-DOS OpenWatcom via c-ci, opt-in via msdos_testing)
+        entry: python3 -c "import os, subprocess, sys, urllib.request; p = os.path.join('..', 'c-ci', 'precommit_matrix.py'); code = open(p, 'rb').read() if os.path.isfile(p) else urllib.request.urlopen('https://raw.githubusercontent.com/SamuelMarks/c-ci/master/precommit_matrix.py').read(); exec(code)" build msdos
+        language: system
+        pass_filenames: false
+        always_run: true
+
+      - id: test-msdos
+        name: Test (MS-DOS OpenWatcom + QEMU via c-ci, opt-in via msdos_testing)
+        entry: python3 -c "import os, subprocess, sys, urllib.request; os.makedirs('.vagrant/c-ci-tmp', exist_ok=True); tmo = os.path.abspath('.vagrant/c-ci-tmp/msdos_tmo.rb'); open(tmo, 'w').write('$sed_msdos_tmo_trace = TracePoint.new(:end){|tp| tp.self.prepend(Module.new{def finalize!; super; @command_timeout = 900 if @command_timeout.to_i < 900; end}) if tp.self.is_a?(Module) && tp.self.name == \"Bento::VagrantMsdos::Config\" && tp.self.instance_methods(false).include?(:finalize!)}; $sed_msdos_tmo_trace.enable\n'); os.environ['RUBYOPT'] = (os.environ.get('RUBYOPT', '') + ' -r' + tmo).strip(); os.environ['TMPDIR'] = os.path.abspath('.vagrant/c-ci-tmp'); os.environ.setdefault('MSDOS_ARCHS', 'I386'); os.environ.setdefault('DOS_BUILD_TYPE', 'Release'); os.environ.setdefault('DOS_WORK_DIR', os.path.abspath('.vagrant/c-ci-dos')); p = os.path.join('..', 'c-ci', 'precommit_matrix.py'); code = open(p, 'rb').read() if os.path.isfile(p) else urllib.request.urlopen('https://raw.githubusercontent.com/SamuelMarks/c-ci/master/precommit_matrix.py').read(); exec(code)" test msdos
         language: system
         pass_filenames: false
         always_run: true

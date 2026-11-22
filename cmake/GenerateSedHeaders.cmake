@@ -48,8 +48,9 @@ Functions
   (SHA-256 table of every upstream ``.c`` and ``.h`` file), ``eloop-threshold.h``,
   and all required gnulib template headers (``stdckdint.h``, ``stdcountof.h``,
   ``obstack.h``, ``error.h``, ``uchar.h``, ``unitypes.h``, ``unicase.h``,
-  ``unictype.h``, ``uninorm.h``, ``selinux/*.h``, ``malloc/*.gl.h``, and
-  conditional ``alloca.h`` on Windows/DOS) inside ``OUT_DIR``::
+  ``unictype.h``, ``uninorm.h``, ``selinux/*.h``, ``malloc/*.gl.h``,
+  conditional ``alloca.h`` on Windows/DOS, and conditional ``sys/stat.h`` on
+  POSIX hosts) inside ``OUT_DIR``::
 
     sed_generate_build_files(
         SED_DIR <dir>
@@ -215,6 +216,27 @@ static char g_sed_w_out_path[32];
 static FILE *g_sed_w_fi = NULL;
 static FILE *g_sed_w_fo = NULL;
 static FILE *g_sed_w_fe = NULL;
+static void sed_watcom_fix_dos125_iosys(void) {
+  static const unsigned char stub1[22] = {
+      0x80U, 0xfcU, 0x2eU, 0x77U, 0x05U, 0x2eU, 0xffU, 0x2eU,
+      0x30U, 0x04U, 0xb8U, 0x01U, 0x00U, 0x55U, 0x89U, 0xe5U,
+      0x80U, 0x4eU, 0x06U, 0x01U, 0x5dU, 0xcfU};
+  static const unsigned char stub2[15] = {
+      0x80U, 0x7dU, 0x01U, 0x00U, 0x74U, 0x08U, 0x55U, 0x9cU,
+      0x2eU, 0xffU, 0x1eU, 0x30U, 0x04U, 0x5dU, 0xc3U};
+  static const unsigned char jmp_p1[5] = {0xe9U, 0xd3U, 0x07U, 0x90U, 0x90U};
+  static const unsigned char call_p2[6] = {0xe8U, 0xdaU, 0x05U,
+                                           0x90U, 0x90U, 0x90U};
+  if (_osmajor < 2U) {
+    unsigned char *iosys = (unsigned char *)0x00000700UL;
+    if (iosys[0x07fa] != 0xe9U) {
+      memcpy(iosys + 0x0fd0, stub1, sizeof(stub1));
+      memcpy(iosys + 0x0fe7, stub2, sizeof(stub2));
+      memcpy(iosys + 0x07fa, jmp_p1, sizeof(jmp_p1));
+      memcpy(iosys + 0x0a0a, call_p2, sizeof(call_p2));
+    }
+  }
+}
 void sed_watcom_prep_inproc_stdio(void) {
   if (_osmajor >= 2) {
     (void)setmode(stdin->_handle, O_BINARY);
@@ -248,11 +270,26 @@ static int _sed_w_count_file_cmds(const char *const *args) {
   }
   return cnt;
 }
+static int _sed_w_has_inplace(const char *const *args) {
+  size_t i;
+  if (args == NULL) {
+    return 0;
+  }
+  for (i = 0U; args[i] != NULL; ++i) {
+    const char *a = args[i];
+    if (a[0] == '-' && (a[1] == 'i' || strncmp(a, ${_SED_GH_DQ}--in-place${_SED_GH_DQ}, 10U) == 0)) {
+      return 1;
+    }
+  }
+  return 0;
+}
 int sed_watcom_inproc_begin(const char *const *args, const char *in_path,
                             const char *out_path, const char *err_path,
                             int saved[4]) {
   int idx;
   int reserve_two_files = (_sed_w_count_file_cmds(args) >= 2);
+  int is_inplace = _sed_w_has_inplace(args);
+  sed_watcom_fix_dos125_iosys();
   if (_osmajor >= 2) {
     g_sed_watcom_pre_fds = 0UL;
     for (idx = 5; idx < 29; ++idx) {
@@ -330,7 +367,7 @@ int sed_watcom_inproc_begin(const char *const *args, const char *in_path,
         (void)freopen(${_SED_GH_DQ}CON${_SED_GH_DQ}, ${_SED_GH_DQ}w${_SED_GH_DQ}, stderr);
         return -1;
       }
-      if (has_input && reserve_two_files) {
+      if ((has_input && reserve_two_files) || is_inplace) {
         FILE *of = fopen(out_path, ${_SED_GH_DQ}wb${_SED_GH_DQ});
         if (of == NULL) {
           (void)freopen(${_SED_GH_DQ}CON${_SED_GH_DQ}, ${_SED_GH_DQ}r${_SED_GH_DQ}, stdin);
@@ -345,6 +382,18 @@ int sed_watcom_inproc_begin(const char *const *args, const char *in_path,
         (void)freopen(${_SED_GH_DQ}CON${_SED_GH_DQ}, ${_SED_GH_DQ}w${_SED_GH_DQ}, stdout);
         return -1;
       }
+    }
+    if (stdin->_flag == 0) {
+      stdin->_handle = 0;
+      stdin->_flag = _READ;
+    }
+    if (stdout->_flag == 0) {
+      stdout->_handle = 1;
+      stdout->_flag = _WRITE;
+    }
+    if (stderr->_flag == 0) {
+      stderr->_handle = 2;
+      stderr->_flag = _WRITE;
     }
     stderr->_flag |= _IONBF;
     strncpy(g_sed_w_in_path, in_path, sizeof(g_sed_w_in_path) - 1U);
@@ -392,6 +441,18 @@ void sed_watcom_inproc_end(const int saved[4]) {
   (void)freopen(${_SED_GH_DQ}CON${_SED_GH_DQ}, ${_SED_GH_DQ}r${_SED_GH_DQ}, stdin);
   (void)freopen(${_SED_GH_DQ}CON${_SED_GH_DQ}, ${_SED_GH_DQ}w${_SED_GH_DQ}, stderr);
   (void)freopen(${_SED_GH_DQ}CON${_SED_GH_DQ}, ${_SED_GH_DQ}w${_SED_GH_DQ}, stdout);
+  if (stdin->_flag == 0) {
+    stdin->_handle = 0;
+    stdin->_flag = _READ;
+  }
+  if (stdout->_flag == 0) {
+    stdout->_handle = 1;
+    stdout->_flag = _WRITE;
+  }
+  if (stderr->_flag == 0) {
+    stderr->_handle = 2;
+    stderr->_flag = _WRITE;
+  }
   stderr->_flag |= _IONBF;
   {
     char sync_buf[64];
@@ -492,6 +553,120 @@ int sed_watcom_pclose(FILE *fp) {
     return 0;
   }
   return pclose(fp);
+}
+static FILE *g_sed_dos125_mkstemp_fp = NULL;
+static int g_sed_dos125_mkstemp_fd = -1;
+FILE *sed_watcom_claim_mkstemp_fp(int fd, const char *mode) {
+  if (_osmajor < 2U && g_sed_dos125_mkstemp_fp != NULL &&
+      fd == g_sed_dos125_mkstemp_fd) {
+    FILE *fp = g_sed_dos125_mkstemp_fp;
+    g_sed_dos125_mkstemp_fp = NULL;
+    g_sed_dos125_mkstemp_fd = -1;
+    if (mode != NULL && strchr(mode, 'b') == NULL) {
+      fp->_flag &= ~_BINARY;
+    } else {
+      fp->_flag |= _BINARY;
+    }
+    return fp;
+  }
+  return NULL;
+}
+int sed_watcom_mkostemp(char *tmpl, int flags) {
+  static unsigned int s_dos125_seq = 0U;
+  sed_watcom_fix_dos125_iosys();
+  if (_osmajor < 2U) {
+    size_t tlen;
+    FILE *fp;
+    (void)flags;
+    if (tmpl == NULL) {
+      return -1;
+    }
+    tlen = strlen(tmpl);
+    if (tlen < 6U || strcmp(tmpl + tlen - 6U, ${_SED_GH_DQ}XXXXXX${_SED_GH_DQ}) != 0) {
+      return -1;
+    }
+    if (g_sed_dos125_mkstemp_fp != NULL) {
+      fclose(g_sed_dos125_mkstemp_fp);
+      g_sed_dos125_mkstemp_fp = NULL;
+      g_sed_dos125_mkstemp_fd = -1;
+    }
+    s_dos125_seq = (s_dos125_seq + 1U) % 100000U;
+    sprintf(tmpl, ${_SED_GH_DQ}S%05u${_SED_GH_DQ}, s_dos125_seq);
+    fp = fopen(tmpl, ${_SED_GH_DQ}wb${_SED_GH_DQ});
+    if (fp == NULL) {
+      return -1;
+    }
+    g_sed_dos125_mkstemp_fp = fp;
+    g_sed_dos125_mkstemp_fd = _fileno(fp);
+    return g_sed_dos125_mkstemp_fd;
+  }
+  return posix_mkostemp(tmpl, flags);
+}
+int sed_watcom_rename(const char *oldpath, const char *newpath) {
+  sed_watcom_fix_dos125_iosys();
+  if (_osmajor < 2U && oldpath != NULL && newpath != NULL) {
+    FILE *src;
+    FILE *dst;
+    unsigned char *mem = NULL;
+    size_t cap = 512U;
+    size_t len = 0U;
+    while (oldpath[0] == '.' && (oldpath[1] == '/' || oldpath[1] == 92)) {
+      oldpath += 2;
+    }
+    while (newpath[0] == '.' && (newpath[1] == '/' || newpath[1] == 92)) {
+      newpath += 2;
+    }
+    if (strcmp(oldpath, newpath) == 0) {
+      return access(oldpath, 0) == 0 ? 0 : -1;
+    }
+    src = fopen(oldpath, ${_SED_GH_DQ}rb${_SED_GH_DQ});
+    if (src == NULL) {
+      return -1;
+    }
+    mem = (unsigned char *)(malloc)(cap);
+    if (mem == NULL) {
+      fclose(src);
+      return -1;
+    }
+    for (;;) {
+      size_t got;
+      if (len + 256U > cap) {
+        unsigned char *nmem;
+        cap *= 2U;
+        nmem = (unsigned char *)(realloc)(mem, cap);
+        if (nmem == NULL) {
+          free(mem);
+          fclose(src);
+          return -1;
+        }
+        mem = nmem;
+      }
+      got = fread(mem + len, 1U, cap - len, src);
+      len += got;
+      if (got == 0U) {
+        break;
+      }
+    }
+    fclose(src);
+    (void)unlink(oldpath);
+    (void)unlink(newpath);
+    dst = fopen(newpath, ${_SED_GH_DQ}wb${_SED_GH_DQ});
+    if (dst == NULL) {
+      free(mem);
+      return -1;
+    }
+    if (len > 0U && fwrite(mem, 1U, len, dst) != len) {
+      fclose(dst);
+      free(mem);
+      return -1;
+    }
+    free(mem);
+    if (fclose(dst) != 0) {
+      return -1;
+    }
+    return 0;
+  }
+  return posix_rename(oldpath, newpath);
 }
 #endif
 ")
@@ -875,7 +1050,15 @@ int posix_rename(const char *oldpath, const char *newpath);
 int posix_mkostemp(char *tmpl, int flags);
 int awm_fwriting(FILE *stream);
 
-#if defined(_WIN32) || defined(__DOS__) || defined(__MSDOS__) || defined(__WATCOMC__)
+#if defined(__WATCOMC__)
+int sed_watcom_rename(const char *oldpath, const char *newpath);
+int sed_watcom_mkostemp(char *tmpl, int flags);
+#undef rename
+#define rename(oldpath, newpath) sed_watcom_rename((oldpath), (newpath))
+#ifndef mkostemp
+#define mkostemp(tmpl, flags) sed_watcom_mkostemp((tmpl), (flags))
+#endif
+#elif defined(_WIN32) || defined(__DOS__) || defined(__MSDOS__)
 #undef rename
 #define rename(oldpath, newpath) posix_rename((oldpath), (newpath))
 #ifndef mkostemp
@@ -916,6 +1099,18 @@ _SED_STATIC_INLINE char *_sed_msvc_setlocale(int cat, const char *loc) {
 #ifndef pclose
 #define pclose _pclose
 #endif
+#ifndef S_TYPEISMQ
+#define S_TYPEISMQ(buf) ((int)((buf)->st_mode - (buf)->st_mode))
+#endif
+#ifndef S_TYPEISSEM
+#define S_TYPEISSEM(buf) ((int)((buf)->st_mode - (buf)->st_mode))
+#endif
+#ifndef S_TYPEISSHM
+#define S_TYPEISSHM(buf) ((int)((buf)->st_mode - (buf)->st_mode))
+#endif
+#ifndef S_TYPEISTMO
+#define S_TYPEISTMO(buf) ((int)((buf)->st_mode - (buf)->st_mode))
+#endif
 #elif defined(__DOS__) || defined(__MSDOS__) || defined(__WATCOMC__)
 FILE *popen(const char *command, const char *type);
 int pclose(FILE *stream);
@@ -926,6 +1121,18 @@ int pclose(FILE *stream);
 #include <malloc.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#ifndef S_TYPEISMQ
+#define S_TYPEISMQ(buf) ((int)((buf)->st_mode - (buf)->st_mode))
+#endif
+#ifndef S_TYPEISSEM
+#define S_TYPEISSEM(buf) ((int)((buf)->st_mode - (buf)->st_mode))
+#endif
+#ifndef S_TYPEISSHM
+#define S_TYPEISSHM(buf) ((int)((buf)->st_mode - (buf)->st_mode))
+#endif
+#ifndef S_TYPEISTMO
+#define S_TYPEISTMO(buf) ((int)((buf)->st_mode - (buf)->st_mode))
+#endif
 #if defined(_SFERR) && !defined(_IOERR)
 #define _IOERR _SFERR
 #endif
@@ -941,8 +1148,15 @@ _SED_STATIC_INLINE void *_sed_watcom_calloc(size_t n, size_t s) {
 _SED_STATIC_INLINE void *_sed_watcom_realloc(void *p, size_t n) {
   return (realloc)(p, n != 0U ? n : 1U);
 }
+FILE *sed_watcom_claim_mkstemp_fp(int fd, const char *mode);
 _SED_STATIC_INLINE FILE *_sed_watcom_fdopen(int fd, const char *mode) {
-  if (fd == stdin->_handle && fd >= 0 && mode != NULL) {
+  FILE *claimed = sed_watcom_claim_mkstemp_fp(fd, mode);
+  if (claimed != NULL) {
+    return claimed;
+  }
+  if (fd == stdin->_handle && fd >= 0 && (stdin->_flag & _READ) != 0 &&
+      mode != NULL && strchr(mode, 'w') == NULL && strchr(mode, 'a') == NULL &&
+      strchr(mode, '+') == NULL) {
     int is_bin = (strchr(mode, 'b') != NULL);
     if (_osmajor >= 2 || stdin->_handle >= 5) {
       (void)setmode(stdin->_handle, O_BINARY);
@@ -1223,6 +1437,47 @@ void sed_testable_reset_execute(void) {
         file(READ "${_ARG_SED_DIR}/lib/alloca.in.h" _alloca_h)
         string(REPLACE "@HAVE_ALLOCA_H@" "0" _alloca_h "${_alloca_h}")
         _sed_write_if_different("${_ARG_OUT_DIR}/alloca.h" "${_alloca_h}")
+    else()
+        # 3j. sys/stat.h (POSIX wrapper supplying lib/sys_stat.in.h S_TYPEIS* fallbacks
+        # such as S_TYPEISTMO omitted by glibc <sys/stat.h> without requiring config.h)
+        if(NOT EXISTS "${_ARG_SED_DIR}/lib/sys_stat.in.h")
+            message(FATAL_ERROR "[GenerateSedHeaders] Missing ${_ARG_SED_DIR}/lib/sys_stat.in.h")
+        endif()
+        set(_sys_stat_h
+"/**
+ * @file stat.h
+ * @brief POSIX sys/stat.h wrapper supplying gnulib S_TYPEIS* macro fallbacks.
+ */
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC system_header
+#endif
+
+#if defined(__need_system_sys_stat_h)
+#include_next <sys/stat.h>
+#else
+#ifndef SED_GEN_SYS_STAT_H
+#include_next <sys/stat.h>
+#ifndef SED_GEN_SYS_STAT_H
+#define SED_GEN_SYS_STAT_H
+
+#ifndef S_TYPEISMQ
+#define S_TYPEISMQ(buf) ((int)((buf)->st_mode - (buf)->st_mode))
+#endif
+#ifndef S_TYPEISSEM
+#define S_TYPEISSEM(buf) ((int)((buf)->st_mode - (buf)->st_mode))
+#endif
+#ifndef S_TYPEISSHM
+#define S_TYPEISSHM(buf) ((int)((buf)->st_mode - (buf)->st_mode))
+#endif
+#ifndef S_TYPEISTMO
+#define S_TYPEISTMO(buf) ((int)((buf)->st_mode - (buf)->st_mode))
+#endif
+
+#endif /* SED_GEN_SYS_STAT_H */
+#endif /* SED_GEN_SYS_STAT_H */
+#endif
+")
+        _sed_write_if_different("${_ARG_OUT_DIR}/sys/stat.h" "${_sys_stat_h}")
     endif()
 
     # 4. Generate strict C89 SHA-256 manifest of all upstream .c and .h files

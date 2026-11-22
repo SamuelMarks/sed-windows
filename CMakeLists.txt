@@ -7,7 +7,7 @@ and 32-bit Protected-Mode MS-DOS (OpenWatcom v2) ports of GNU ``sed`` ``4.10``.
 
 Orchestrates locating or fetching upstream GNU ``sed`` ``4.10``, deterministic
 build-time header and SHA-256 manifest generation (``GenerateSedHeaders``),
-POSIX/DOS/MSVC polyfill linking via ``../auto-win-msvc``, strict ISO C89 test
+POSIX/DOS/MSVC polyfill linking via ``auto-win-msvc``, strict ISO C89 test
 suite compilation and execution, C coverage instrumentation, and CPack
 packaging (``ZIP``, ``NSIS``, ``WIX``).
 
@@ -34,6 +34,29 @@ Functions
 
 cmake_minimum_required(VERSION 3.16)
 
+if(DEFINED ENV{GIT_CONFIG_COUNT})
+    unset(ENV{GIT_CONFIG_COUNT})
+endif()
+
+if((CMAKE_SYSTEM_NAME STREQUAL "Windows" OR CMAKE_SYSTEM_NAME STREQUAL "DOS") AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
+    set(CMAKE_OSX_ARCHITECTURES "")
+endif()
+
+if(CMAKE_SYSTEM_NAME STREQUAL "DOS" AND NOT CMAKE_C_COMPILER)
+    set(_SED_WATCOM_HINTS "")
+    if(DEFINED ENV{WATCOM} AND NOT "$ENV{WATCOM}" STREQUAL "")
+        foreach(_ow_sub armo64 bino64 arml64 binl64 binl binnt64 binnt binw)
+            list(APPEND _SED_WATCOM_HINTS "$ENV{WATCOM}/${_ow_sub}")
+        endforeach()
+    endif()
+    find_program(_SED_WCL386 NAMES wcl386 wcl386.exe PATHS ${_SED_WATCOM_HINTS})
+    if(_SED_WCL386)
+        set(CMAKE_C_COMPILER "${_SED_WCL386}" CACHE FILEPATH "OpenWatcom 32-bit C compiler" FORCE)
+        set(CMAKE_SYSTEM_PROCESSOR "I386" CACHE STRING "DOS target processor" FORCE)
+        string(APPEND CMAKE_C_FLAGS_INIT " -bt=dos -mf -3r -zq")
+    endif()
+endif()
+
 if(MSVC AND NOT CMAKE_HOST_WIN32 AND NOT CMAKE_NM)
     find_program(_SED_HOST_NM
         NAMES llvm-nm x86_64-w64-mingw32-nm nm
@@ -45,6 +68,14 @@ if(MSVC AND NOT CMAKE_HOST_WIN32 AND NOT CMAKE_NM)
 endif()
 
 project(sed_windows VERSION 4.10.0 LANGUAGES C)
+
+set(_sed_unused_ci_vars
+    "${CDD_DEPS}"
+    "${SED_WINDOWS_BUILD_TESTING}"
+    "${SED_WINDOWS_TESTING}"
+    "${sed_windows_TESTING}"
+)
+unset(_sed_unused_ci_vars)
 
 if(MSVC AND NOT CMAKE_HOST_WIN32)
     foreach(_flag_var
@@ -64,20 +95,41 @@ include(FetchContent)
 option(SED_TARGET_DOS "Target 32-bit Protected-Mode MS-DOS via OpenWatcom" OFF)
 option(SED_ENABLE_COVERAGE "Enable gcov/lcov C code coverage instrumentation" OFF)
 option(SED_STATIC_CRT "Link MSVC runtime statically (/MT)" ON)
+option(AUTO_WIN_MSVC_USE_REMOTE "Force fetching latest remote auto-win-msvc origin/master even if AUTO_WIN_MSVC_DIR is set" OFF)
 
 if(WATCOM OR CMAKE_SYSTEM_NAME STREQUAL "DOS" OR CMAKE_C_COMPILER_ID MATCHES "Watcom")
     set(SED_TARGET_DOS ON CACHE BOOL "Target 32-bit Protected-Mode MS-DOS via OpenWatcom" FORCE)
+    if(DEFINED CMAKE_C_FLAGS)
+        string(REGEX REPLACE "[ ]*-fi=[^ \"]*openwatcom_compat\\.h" "" _sed_clean_c_flags "${CMAKE_C_FLAGS}")
+        set(CMAKE_C_FLAGS "${_sed_clean_c_flags} -os -s -zm" CACHE STRING "Flags used by the C compiler" FORCE)
+    endif()
+    foreach(_ow_dbg_var CMAKE_C_FLAGS_DEBUG CMAKE_C_FLAGS_RELWITHDEBINFO)
+        if(DEFINED ${_ow_dbg_var})
+            string(REGEX REPLACE "(^|[ ])-d[0-9a-z+]*" "" _sed_dbg_clean "${${_ow_dbg_var}}")
+            set(${_ow_dbg_var} "${_sed_dbg_clean} -os -s -zm" CACHE STRING "" FORCE)
+        endif()
+    endforeach()
+    foreach(_ow_ld_var CMAKE_EXE_LINKER_FLAGS CMAKE_EXE_LINKER_FLAGS_DEBUG CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO)
+        if(DEFINED ${_ow_ld_var})
+            string(REGEX REPLACE "[ ]*option[ ]+stack=[0-9]+" "" _sed_ld_clean "${${_ow_ld_var}}")
+            string(REGEX REPLACE "debug[ ]+(watcom[ ]+)?all" "" _sed_ld_clean "${_sed_ld_clean}")
+            set(${_ow_ld_var} "${_sed_ld_clean}" CACHE STRING "" FORCE)
+        endif()
+    endforeach()
 endif()
 
 # -----------------------------------------------------------------------------
-# 1. Locate or Fetch ../auto-win-msvc
+# 1. Fetch Latest auto-win-msvc master (or Use Explicit AUTO_WIN_MSVC_DIR)
 # -----------------------------------------------------------------------------
-if(DEFINED ENV{AUTO_WIN_MSVC_DIR} AND NOT "$ENV{AUTO_WIN_MSVC_DIR}" STREQUAL "")
+if(DEFINED FETCHCONTENT_SOURCE_DIR_AUTO_WIN_MSVC AND NOT "${FETCHCONTENT_SOURCE_DIR_AUTO_WIN_MSVC}" STREQUAL "")
+    set(_AWM_DEFAULT_DIR "${FETCHCONTENT_SOURCE_DIR_AUTO_WIN_MSVC}")
+elseif(DEFINED ENV{AUTO_WIN_MSVC_DIR} AND NOT "$ENV{AUTO_WIN_MSVC_DIR}" STREQUAL "")
     set(_AWM_DEFAULT_DIR "$ENV{AUTO_WIN_MSVC_DIR}")
 else()
-    set(_AWM_DEFAULT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../auto-win-msvc")
+    set(_AWM_DEFAULT_DIR "")
 endif()
-set(AUTO_WIN_MSVC_DIR "${_AWM_DEFAULT_DIR}" CACHE PATH "Path to local auto-win-msvc checkout")
+set(AUTO_WIN_MSVC_DIR "${_AWM_DEFAULT_DIR}" CACHE PATH
+    "Optional path to local auto-win-msvc checkout; when empty, fetches latest origin/master")
 set(_AWM_LOCAL_DIR "${AUTO_WIN_MSVC_DIR}")
 set(_SAVED_BUILD_TESTING "${BUILD_TESTING}")
 set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
@@ -87,17 +139,28 @@ if(SED_STATIC_CRT)
     set(AUTO_WIN_MSVC_CRT "Static" CACHE STRING "" FORCE)
 endif()
 
-if(EXISTS "${_AWM_LOCAL_DIR}/CMakeLists.txt")
+if(NOT AUTO_WIN_MSVC_USE_REMOTE AND NOT "${_AWM_LOCAL_DIR}" STREQUAL "" AND EXISTS "${_AWM_LOCAL_DIR}/CMakeLists.txt")
+    get_filename_component(_AWM_LOCAL_DIR "${_AWM_LOCAL_DIR}" ABSOLUTE)
     message(STATUS "[sed-windows] Using local auto-win-msvc: ${_AWM_LOCAL_DIR}")
     FetchContent_Declare(
         auto_win_msvc
         SOURCE_DIR "${_AWM_LOCAL_DIR}"
     )
 else()
+    if(NOT FETCHCONTENT_UPDATES_DISCONNECTED)
+        set(FETCHCONTENT_UPDATES_DISCONNECTED_AUTO_WIN_MSVC OFF CACHE BOOL
+            "Always update auto-win-msvc from latest remote origin/master" FORCE)
+        file(REMOVE
+            "${CMAKE_BINARY_DIR}/CMakeFiles/fc-stamp/auto_win_msvc/update.stamp"
+            "${FETCHCONTENT_BASE_DIR}/auto_win_msvc-stamp/update.stamp"
+        )
+    endif()
     FetchContent_Declare(
         auto_win_msvc
         GIT_REPOSITORY "https://github.com/SamuelMarks/auto-win-msvc.git"
-        GIT_TAG "master"
+        GIT_TAG "origin/master"
+        GIT_REMOTE_UPDATE_STRATEGY CHECKOUT
+        GIT_SHALLOW FALSE
     )
 endif()
 FetchContent_MakeAvailable(auto_win_msvc)
@@ -374,7 +437,7 @@ target_link_libraries(sed PRIVATE libsed_gnulib)
 _sed_configure_upstream_target(sed)
 
 if(SED_TARGET_DOS)
-    target_link_options(sed PRIVATE "option" "stack=524288")
+    target_link_options(sed PRIVATE "option" "eliminate,stack=524288")
 endif()
 
 if(SED_ENABLE_COVERAGE AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
@@ -424,7 +487,7 @@ if(BUILD_TESTING)
             if(TARGET ${_test_tgt})
                 get_target_property(_ttype ${_test_tgt} TYPE)
                 if(_ttype STREQUAL "EXECUTABLE")
-                    target_link_options(${_test_tgt} PRIVATE "option" "stack=163840")
+                    target_link_options(${_test_tgt} PRIVATE "option" "eliminate,stack=163840")
                 endif()
             endif()
         else()
@@ -510,19 +573,35 @@ if(BUILD_TESTING)
     endforeach()
 
     if(SED_TARGET_DOS)
-        # Direct COMMAND.COM -> SED.EXE E2E verification tests for MS-DOS 1.25 / 2.0 / 4.0
+        set_tests_properties(t_hygien PROPERTIES FIXTURES_SETUP dos_sed_fixtures)
+        # Direct COMMAND.COM -> SED.EXE E2E verification tests for MS-DOS 1.25 / 2.0 / 4.0 / FreeDOS
         add_test(NAME sed_dos_version COMMAND sed --version)
         set_tests_properties(sed_dos_version PROPERTIES PASS_REGULAR_EXPRESSION "4\\.10")
-        add_test(NAME sed_dos_subst COMMAND sed -e "s/foo/bar/g" SEDIN.TXT)
-        set_tests_properties(sed_dos_subst PROPERTIES PASS_REGULAR_EXPRESSION "bar")
+        add_test(NAME sed_dos_subst COMMAND sed -e s/foo/bar/g SEDIN.TXT)
+        set_tests_properties(sed_dos_subst PROPERTIES
+            FIXTURES_REQUIRED dos_sed_fixtures
+            PASS_REGULAR_EXPRESSION "bar"
+        )
         add_test(NAME sed_dos_progfile COMMAND sed -f SEDPRG.SED SEDIN.TXT)
-        set_tests_properties(sed_dos_progfile PROPERTIES PASS_REGULAR_EXPRESSION "FROM_PRG")
+        set_tests_properties(sed_dos_progfile PROPERTIES
+            FIXTURES_REQUIRED dos_sed_fixtures
+            PASS_REGULAR_EXPRESSION "FROM_PRG"
+        )
         add_test(NAME sed_dos_ere_backref COMMAND sed -E -e [[s/^(.?)(.?).?\2\1$/OK/]] SEDIN.TXT)
-        set_tests_properties(sed_dos_ere_backref PROPERTIES PASS_REGULAR_EXPRESSION "OK")
-        add_test(NAME sed_dos_ranges_cmds COMMAND sed -n -e "1,2s/a/A/gp" SEDIN.TXT)
-        set_tests_properties(sed_dos_ranges_cmds PROPERTIES PASS_REGULAR_EXPRESSION "AbbA")
-        add_test(NAME sed_dos_translit COMMAND sed -e "y/abc/XYZ/" SEDIN.TXT)
-        set_tests_properties(sed_dos_translit PROPERTIES PASS_REGULAR_EXPRESSION "XYZ")
+        set_tests_properties(sed_dos_ere_backref PROPERTIES
+            FIXTURES_REQUIRED dos_sed_fixtures
+            PASS_REGULAR_EXPRESSION "OK"
+        )
+        add_test(NAME sed_dos_ranges_cmds COMMAND sed -n -f SEDRNG.SED SEDIN.TXT)
+        set_tests_properties(sed_dos_ranges_cmds PROPERTIES
+            FIXTURES_REQUIRED dos_sed_fixtures
+            PASS_REGULAR_EXPRESSION "AbbA"
+        )
+        add_test(NAME sed_dos_translit COMMAND sed -e y/abc/XYZ/ SEDIN.TXT)
+        set_tests_properties(sed_dos_translit PROPERTIES
+            FIXTURES_REQUIRED dos_sed_fixtures
+            PASS_REGULAR_EXPRESSION "XYZ"
+        )
     else()
         add_test(
             NAME verify_c89_and_docs

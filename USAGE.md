@@ -38,7 +38,8 @@ sha256sum -c SHA256SUMS.txt --ignore-missing
 | CMake Variable | Default | Description |
 | :--- | :--- | :--- |
 | `SED_SOURCE_DIR` | Auto (`../sed` or `FetchContent`) | Path to an unmodified GNU `sed 4.10` source directory; automatically downloads and verifies `sed-4.10.tar.xz` if omitted |
-| `AUTO_WIN_MSVC_DIR` | Auto (`../auto-win-msvc` or `FetchContent`) | Path to [`auto-win-msvc`](https://github.com/SamuelMarks/auto-win-msvc) checkout; automatically fetched if omitted |
+| `AUTO_WIN_MSVC_DIR` | `""` (`FetchContent` `origin/master`) | Optional path to a local [`auto-win-msvc`](https://github.com/SamuelMarks/auto-win-msvc) checkout; when empty (default), always fetches the latest remote `origin/master` |
+| `AUTO_WIN_MSVC_USE_REMOTE` | `OFF` | Force fetching the latest remote `auto-win-msvc` `origin/master` via `FetchContent` even when `AUTO_WIN_MSVC_DIR` is set |
 | `SED_TARGET_DOS` | `ON` under Watcom/DOS, else `OFF` | Enables 32-bit Protected-Mode MS-DOS build (`SED.EXE`, 8.3 test names, `AutoWinMsvcTransform`) |
 | `BUILD_TESTING` | `ON` | Builds `libsed_testable` and all five strict ISO C89 test suites (`t_hygien`, `t_cli`, `t_cmds`, `t_reg410`, `t_white`) |
 | `SED_ENABLE_COVERAGE` | `OFF` | Enables `--coverage` (`gcov`/`lcov`) on GCC/Clang or `/Zi` (`OpenCppCoverage`) on MSVC and adds the `coverage` build target |

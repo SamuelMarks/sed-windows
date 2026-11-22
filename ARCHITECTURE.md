@@ -88,11 +88,10 @@ The repository is structured around four mechanically enforced invariants:
 
 ### 3.2 `auto-win-msvc` Resolution
 `CMakeLists.txt` resolves `auto-win-msvc` via:
-1. Explicit `-DAUTO_WIN_MSVC_DIR=<path>`.
-2. Sibling `../auto-win-msvc` checkout.
-3. CMake `FetchContent` cloning `https://github.com/SamuelMarks/auto-win-msvc.git` (`HEAD`).
+1. By default, CMake `FetchContent` cloning `https://github.com/SamuelMarks/auto-win-msvc.git` at unpinned `origin/master` (`FETCHCONTENT_UPDATES_DISCONNECTED_AUTO_WIN_MSVC=OFF`, `GIT_REMOTE_UPDATE_STRATEGY=CHECKOUT`, and clearing direct-population update stamps so every configure advances to the latest `master` commit).
+2. Optional explicit `-DAUTO_WIN_MSVC_DIR=<path>` (or `AUTO_WIN_MSVC_DIR` environment variable, unless `-DAUTO_WIN_MSVC_USE_REMOTE=ON`) when testing against a local checkout.
 
-`AUTO_WIN_MSVC_BUILD_TESTS` is set to `OFF` when consumed as a subproject so `sed-windows` controls CTest targets directly.
+`AUTO_WIN_MSVC_BUILD_TESTING` is set to `OFF` when consumed as a subproject so `sed-windows` controls CTest targets directly.
 
 ---
 
@@ -112,6 +111,7 @@ GNU `sed` normally relies on Autoconf (`./configure`) and Automake (`Makefile.am
 | `malloc/*.gl.h` | `lib/malloc/*.h` | Gnulib `dynarray` and `scratch_buffer` internal headers |
 | `eloop-threshold.h` | Synthesized | Defines `__ELOOP_THRESHOLD()` fallback (`40`) for symlink loop bounds |
 | `alloca.h` | `lib/alloca.in.h` | Instantiated when `TARGET_WIN32` or `TARGET_DOS` is active (`_alloca` via `<malloc.h>`) |
+| `sys/stat.h` | `lib/sys_stat.in.h` | Instantiated on POSIX hosts (`#include_next <sys/stat.h>`) to ensure optional POSIX `[TYM]`/`[SHM]`/`[SEM]`/`[MSG]` `S_TYPEIS*` (`S_TYPEISTMO`, `S_TYPEISSHM`, `S_TYPEISSEM`, `S_TYPEISMQ`) macros omitted by `glibc` are defined alongside `auto-win-msvc/posix-stat` |
 
 ### Include Precedence & Force-Inclusion
 `_sed_configure_upstream_target` prepends `BEFORE PRIVATE` include directories in strict priority order:

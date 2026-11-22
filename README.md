@@ -18,7 +18,7 @@ Native Windows (**MSVC** `X64`, `X86`, `ARM64`) and 32-bit Protected-Mode **MS-D
   - Not a single `.c` or `.h` file of GNU `sed 4.10` is edited on disk or patched via `.patch` files; `t_hygien` (`tests/test_upstream_immutability.c`) recomputes FIPS 180-4 SHA-256 digests over every upstream `basicdefs.h`, `sed/*.c`, `sed/*.h`, `lib/*.c`, and `lib/*.h` file (`126` files) against `upstream_manifest.h` before and after testing.
 - **Zero Non-Test C/H Polyfills in Repo**:
   - Enforced by the `forbid-non-test-c-sources` pre-commit gate and `cmake/VerifyC89Strict.cmake`.
-  - All POSIX/Windows/MS-DOS OS shims (`posix_mkostemp` with CSPRNG on Windows and 8.3-safe in-place rewrite on MS-DOS, atomic-overwrite `posix_rename`, `posix_fdopen`, `popen`/`pclose`, `awm_fwriting`, `getopt_long`, `fcntl`, `langinfo`, and build-generated `alloca.h`) link via the unified [`../auto-win-msvc`](https://github.com/SamuelMarks/auto-win-msvc) static library on both MSVC and OpenWatcom DOS.
+  - All POSIX/Windows/MS-DOS OS shims (`posix_mkostemp` with CSPRNG on Windows and 8.3-safe in-place rewrite on MS-DOS, atomic-overwrite `posix_rename`, `posix_fdopen`, `popen`/`pclose`, `awm_fwriting`, `getopt_long`, `fcntl`, `langinfo`, and build-generated `alloca.h`) link via the unified [`auto-win-msvc`](https://github.com/SamuelMarks/auto-win-msvc) static library on both MSVC and OpenWatcom DOS.
 - **GNU `sed 4.10` Full Feature Fidelity**:
   - Preserves 64-bit `idx_t` (`ptrdiff_t`) buffers, C23 checked arithmetic (`stdckdint.h`), `stdcountof.h`, 32-bit Unicode (`uchar.h` / `mbrtoc32` decoupled from 16-bit Windows `wchar_t`), DFA + NFA (`rpl_regcomp`) dual-engine matching, binary CRLF mode (`-b`), atomic in-place editing (`-i`, `-i.bak`), `--sandbox`, and `--debug`.
 - **100% Strict ISO C89 Test & White-Box Suite (Zero Python/Perl/`sh` Runtime)**:
@@ -66,7 +66,7 @@ sed-windows/
 
 - Visual Studio 2022 (or Build Tools for Visual Studio) with C11 support (`cl.exe`)
 - CMake 3.16+ (and optionally Ninja, NSIS, and WiX Toolset for installer generation)
-- Sibling `../auto-win-msvc` checkout (or fetched automatically from GitHub via `FetchContent`)
+- Git (fetches the latest [`auto-win-msvc`](https://github.com/SamuelMarks/auto-win-msvc) `master` automatically via `FetchContent`, or pass `-DAUTO_WIN_MSVC_DIR=<path>`)
 
 ### Quick Build, Test & Package
 

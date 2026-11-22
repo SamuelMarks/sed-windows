@@ -1126,7 +1126,7 @@ enum sed_test_err sed_sha256_file(const char *path, char out_hex[65]) {
  */
 int sed_test_fail(const char *file, int line, const char *expr) {
   fprintf(stderr, "[FAIL] %s:%d: %s%c", file ? file : "?", line,
-          expr ? expr : "assertion failed", SED_CH_LF);
+          expr ? expr : "condition failed", SED_CH_LF);
   return 1;
 }
 
@@ -1167,6 +1167,35 @@ int sed_test_check_str_eq(const char *expected, const char *actual,
   return 0;
 }
 
+#if (defined(__DOS__) || defined(__MSDOS__) || defined(__WATCOMC__)) &&        \
+    !defined(_WIN32)
+/**
+ * @brief Installs the idempotent MS-DOS 1.25 IO.SYS INT 21h/FCB safety guard.
+ */
+static void sed_dos125_guard_iosys(void) {
+  extern unsigned char _osmajor;
+  if (_osmajor < 2U) {
+    static const unsigned char stub1[22] = {
+        0x80U, 0xfcU, 0x2eU, 0x77U, 0x05U, 0x2eU, 0xffU, 0x2eU,
+        0x30U, 0x04U, 0xb8U, 0x01U, 0x00U, 0x55U, 0x89U, 0xe5U,
+        0x80U, 0x4eU, 0x06U, 0x01U, 0x5dU, 0xcfU};
+    static const unsigned char stub2[15] = {0x80U, 0x7dU, 0x01U, 0x00U, 0x74U,
+                                            0x08U, 0x55U, 0x9cU, 0x2eU, 0xffU,
+                                            0x1eU, 0x30U, 0x04U, 0x5dU, 0xc3U};
+    static const unsigned char jmp_p1[5] = {0xe9U, 0xd3U, 0x07U, 0x90U, 0x90U};
+    static const unsigned char call_p2[6] = {0xe8U, 0xdaU, 0x05U,
+                                             0x90U, 0x90U, 0x90U};
+    unsigned char *iosys = (unsigned char *)0x00000700UL;
+    if (iosys[0x07fa] != 0xe9U) {
+      memcpy(iosys + 0x0fd0, stub1, sizeof(stub1));
+      memcpy(iosys + 0x0fe7, stub2, sizeof(stub2));
+      memcpy(iosys + 0x07fa, jmp_p1, sizeof(jmp_p1));
+      memcpy(iosys + 0x0a0a, call_p2, sizeof(call_p2));
+    }
+  }
+}
+#endif
+
 /**
  * @brief Executes all entries in a test suite and prints pass/fail summary.
  * @param[in] suite_name Human-readable suite title.
@@ -1182,6 +1211,10 @@ int sed_test_run_suite(const char *suite_name,
   if (suite_name == NULL || (count > 0U && entries == NULL)) {
     return 1;
   }
+#if (defined(__DOS__) || defined(__MSDOS__) || defined(__WATCOMC__)) &&        \
+    !defined(_WIN32)
+  sed_dos125_guard_iosys();
+#endif
   printf("=== Suite: %s (%lu tests) ===%c", suite_name, (unsigned long)count,
          SED_CH_LF);
   for (i = 0U; i < count; ++i) {
@@ -1195,5 +1228,25 @@ int sed_test_run_suite(const char *suite_name,
   }
   printf("=== %s: %lu/%lu passed ===%c", suite_name,
          (unsigned long)(count - failed), (unsigned long)count, SED_CH_LF);
+#if defined(__DOS__) || defined(__MSDOS__) || defined(__WATCOMC__)
+  if (suite_name[0] == 't' && suite_name[1] == '_') {
+    static const char *const dos_exes[] = {"T_HYGIEN.EXE", "T_CLI.EXE",
+                                           "T_CMDS.EXE", "T_REG410.EXE",
+                                           "T_WHITE.EXE"};
+    size_t k;
+    for (k = 0U; k < 5U; ++k) {
+      FILE *probe = fopen(dos_exes[k], "rb");
+      if (probe != NULL) {
+        FILE *trunc_fp;
+        fclose(probe);
+        trunc_fp = fopen(dos_exes[k], "wb");
+        if (trunc_fp != NULL) {
+          fclose(trunc_fp);
+        }
+        (void)remove(dos_exes[k]);
+      }
+    }
+  }
+#endif
   return failed == 0U ? 0 : 1;
 }

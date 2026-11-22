@@ -14,8 +14,10 @@
 #    - OpenWatcom v2 32-bit DOS build of SED.EXE + strict-C89 (-za) test suites
 #    - Packages dos32, msdos-1.25, msdos-2.0, and msdos-4.0 ZIP archives with
 #      legacy-patched DOS32A.EXE
-#    - Headless QEMU x86 DOS execution of strict-C89 test binaries & SED.EXE
-# 4. release (ubuntu-latest, v* tags):
+# 4. test-msdos (ubuntu-latest, MS-DOS 4.00, 2.00 & 1.25):
+#    - Parallel headless QEMU + Bento + OpenWatcom v2 I386 CTest verification
+#      of the repository root via SamuelMarks/c-ci (run_dos_watcom_matrix.sh)
+# 5. release (ubuntu-latest, v* tags):
 #    - Publishes Windows & MS-DOS artifacts + SHA256SUMS.txt to GitHub Releases
 # =============================================================================
 
@@ -34,6 +36,9 @@ on:
       - main
   workflow_dispatch:
 
+env:
+  msdos_testing: true
+
 permissions:
   contents: read
 
@@ -48,12 +53,14 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: SamuelMarks/auto-win-msvc
+          ref: master
           path: auto-win-msvc
 
       - name: Install C89 QA & Coverage Tooling
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang llvm lcov clang-format
+          sudo apt-get install -y clang llvm lcov clang-format locales
+          sudo locale-gen en_US.UTF-8
           python3 -m pip install --upgrade pip pre-commit cpplint
 
       - name: Verify Strict ISO C89, Zero // Comments & 100% Doc Coverage
@@ -62,7 +69,7 @@ jobs:
 
       - name: Run Pre-Commit Hooks
         run: |
-          pre-commit run --all-files
+          SKIP=verify-test-coverage,update-coverage-shields,build-msdos,test-msdos pre-commit run --all-files
 
       - name: Configure, Build & Test Host GNU GCC Suite (GNU sed 4.10 + C89 Tests)
         run: |
@@ -105,6 +112,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: SamuelMarks/auto-win-msvc
+          ref: master
           path: auto-win-msvc
 
       - name: Setup MSVC (${{ matrix.arch }})
@@ -213,6 +221,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: SamuelMarks/auto-win-msvc
+          ref: master
           path: auto-win-msvc
 
       - name: Install OpenWatcom v2 & Headless QEMU x86 DOS Dependencies
@@ -319,165 +328,75 @@ jobs:
             (cd "$STAGE" && zip -qr "$GITHUB_WORKSPACE/dist/sed-${VER}-msdos-${dos_ver}.zip" .)
           done
 
-      - name: Run Headless QEMU x86 DOS CTest Verification
-        run: |
-          mkdir -p "$RUNNER_TEMP/fdboot"
-          curl -fsSL --retry 3 -o "$RUNNER_TEMP/fd13.zip" "https://www.ibiblio.org/pub/micro/pc-stuff/freedos/files/distributions/1.3/official/FD13-FloppyEdition.zip"
-          unzip -j -o "$RUNNER_TEMP/fd13.zip" "144m/x86BOOT.img" -d "$RUNNER_TEMP/fdboot"
-
-          ruby -e '
-            work = ENV.fetch("RUNNER_TEMP")
-            watcom = ENV.fetch("WATCOM")
-            crlf = "\r\n"
-
-            floppy = File.binread(File.join(work, "fdboot", "x86BOOT.img")).b
-            bps = floppy[11, 2].unpack1("v")
-            spc = floppy[13, 1].unpack1("C")
-            res = floppy[14, 2].unpack1("v")
-            nfats = floppy[16, 1].unpack1("C")
-            root_ents = floppy[17, 2].unpack1("v")
-            spf = floppy[22, 2].unpack1("v")
-            root_off = (res + nfats * spf) * bps
-            data_off = root_off + root_ents * 32
-
-            fdauto_body = [
-              "@ECHO OFF",
-              "SET PATH=C:\\;A:\\FREEDOS\\BIN",
-              "SET TEMP=C:\\TEMP",
-              "C:",
-              "CALL C:\\RUNTESTS.BAT",
-              "A:\\FREEDOS\\BIN\\FDAPM.COM POWEROFF"
-            ].join(crlf) + crlf
-
-            found = false
-            root_ents.times do |i|
-              eoff = root_off + i * 32
-              if floppy[eoff, 11] == "FDAUTO  BAT"
-                cl = floppy[eoff + 26, 2].unpack1("v")
-                doff = data_off + (cl - 2) * spc * bps
-                floppy[doff, spc * bps] = ("\x00" * (spc * bps)).b
-                floppy[doff, fdauto_body.bytesize] = fdauto_body.b
-                floppy[eoff + 28, 4] = [fdauto_body.bytesize].pack("V")
-                found = true
-                break
-              end
-            end
-            raise "FDAUTO.BAT not found in x86BOOT.img" unless found
-            File.binwrite(File.join(work, "fdboot", "boot_patched.img"), floppy)
-
-            cyls, heads, spt = 64, 16, 63
-            total_sectors = cyls * heads * spt
-            part_lba = 63
-            part_sectors = total_sectors - part_lba
-            img = ("\x00" * (total_sectors * 512)).b
-            img[446, 16] = [0x80, 1, 1, 0, 0x06, heads - 1, spt, cyls - 1, part_lba, part_sectors].pack("C8V2")
-            img[510, 2] = "\x55\xAA".b
-
-            spc16, res16, nfats16, root16, spf16 = 4, 1, 2, 512, 64
-            root_secs16 = (root16 * 32) / 512
-            bpb = ("\x00" * 512).b
-            bpb[0, 3] = "\xEB\x3C\x90".b
-            bpb[3, 8] = "MSDOS5.0".b
-            bpb[11, 25] = [512, spc16, res16, nfats16, root16, 0, 0xF8, spf16, spt, heads, part_lba, part_sectors].pack("vCvCvvCvvvVV")
-            bpb[36, 3] = [0x80, 0, 0x29].pack("C3")
-            bpb[39, 4] = [0x20260421].pack("V")
-            bpb[43, 11] = "SEDTEST    ".b
-            bpb[54, 8] = "FAT16   ".b
-            bpb[510, 2] = "\x55\xAA".b
-            poff = part_lba * 512
-            img[poff, 512] = bpb
-
-            fat1_off = poff + res16 * 512
-            fat2_off = fat1_off + spf16 * 512
-            [fat1_off, fat2_off].each { |fo| img[fo, 4] = [0xFFF8, 0xFFFF].pack("vv") }
-
-            r16_off = fat2_off + spf16 * 512
-            d16_off = r16_off + root_secs16 * 512
-            cl_bytes = spc16 * 512
-            next_cl = 2
-
-            runtests_bat = [
-              "@ECHO OFF",
-              "C:",
-              "CD \\",
-              "SET TEMP=C:\\TEMP",
-              "CTTY COM1",
-              "DOS32A.EXE SED.EXE --version",
-              "IF ERRORLEVEL 1 GOTO FAIL",
-              "DOS32A.EXE SED.EXE -f SEDPRG.SED SEDIN.TXT",
-              "IF ERRORLEVEL 1 GOTO FAIL",
-              "DOS32A.EXE T_HYGIEN.EXE SED.EXE",
-              "IF ERRORLEVEL 1 GOTO FAIL",
-              "DOS32A.EXE T_CLI.EXE",
-              "IF ERRORLEVEL 1 GOTO FAIL",
-              "DOS32A.EXE T_CMDS.EXE",
-              "IF ERRORLEVEL 1 GOTO FAIL",
-              "DOS32A.EXE T_REG410.EXE",
-              "IF ERRORLEVEL 1 GOTO FAIL",
-              "DOS32A.EXE T_WHITE.EXE",
-              "IF ERRORLEVEL 1 GOTO FAIL",
-              "ECHO ===ALL_DOS_CTESTS_PASSED===",
-              "GOTO DONE",
-              ":FAIL",
-              "ECHO ===DOS_CTEST_FAILED===",
-              ":DONE",
-              "CTTY CON"
-            ].join(crlf) + crlf
-
-            entries = [
-              ["TEMP", "", 0x10, "".b],
-              ["DOS32A", "EXE", 0x20, File.binread(File.join(watcom, "binw", "dos32a.exe")).b],
-              ["SED", "EXE", 0x20, File.binread("build_dos/sed.exe").b],
-              ["T_HYGIEN", "EXE", 0x20, File.binread("build_dos/t_hygien.exe").b],
-              ["T_CLI", "EXE", 0x20, File.binread("build_dos/t_cli.exe").b],
-              ["T_CMDS", "EXE", 0x20, File.binread("build_dos/t_cmds.exe").b],
-              ["T_REG410", "EXE", 0x20, File.binread("build_dos/t_reg410.exe").b],
-              ["T_WHITE", "EXE", 0x20, File.binread("build_dos/t_white.exe").b],
-              ["SEDPRG", "SED", 0x20, "s/foo/FROM_DOS/g#{crlf}".b],
-              ["SEDIN", "TXT", 0x20, "foo 123#{crlf}abba#{crlf}".b],
-              ["RUNTESTS", "BAT", 0x20, runtests_bat.b]
-            ]
-
-            entries.each_with_index do |(n8, e3, attr, data), idx|
-              cl = next_cl
-              if (attr & 0x10) != 0
-                next_cl += 1
-                [fat1_off, fat2_off].each { |fo| img[fo + cl * 2, 2] = [0xFFFF].pack("v") }
-                doff = d16_off + (cl - 2) * cl_bytes
-                img[doff, 32] = [".          ", 0x10, "", 0, 0x0021, cl, 0].pack("a11Ca10vvvV")
-                img[doff + 32, 32] = ["..         ", 0x10, "", 0, 0x0021, 0, 0].pack("a11Ca10vvvV")
-                sz = 0
-              else
-                n_cl = [1, (data.bytesize + cl_bytes - 1) / cl_bytes].max
-                n_cl.times do |i|
-                  c = cl + i
-                  nxt = (i == n_cl - 1) ? 0xFFFF : (c + 1)
-                  [fat1_off, fat2_off].each { |fo| img[fo + c * 2, 2] = [nxt].pack("v") }
-                end
-                doff = d16_off + (cl - 2) * cl_bytes
-                img[doff, data.bytesize] = data
-                next_cl += n_cl
-                sz = data.bytesize
-              end
-              raw11 = n8.ljust(8, " ") + e3.ljust(3, " ")
-              img[r16_off + idx * 32, 32] = [raw11, attr, "", 0, 0x0021, cl, sz].pack("a11Ca10vvvV")
-            end
-
-            File.binwrite(File.join(work, "dostest.img"), img)
-          '
-
-          timeout 180s qemu-system-i386 -m 64M -cpu pentium -drive "file=$RUNNER_TEMP/fdboot/boot_patched.img,format=raw,if=floppy" -drive "file=$RUNNER_TEMP/dostest.img,format=raw,if=ide" -boot a -display none -serial "file:$RUNNER_TEMP/dos_out.log"
-          cat "$RUNNER_TEMP/dos_out.log"
-          grep -q "GNU sed) 4.10" "$RUNNER_TEMP/dos_out.log"
-          grep -q "FROM_DOS 123" "$RUNNER_TEMP/dos_out.log"
-          grep -q "===ALL_DOS_CTESTS_PASSED===" "$RUNNER_TEMP/dos_out.log"
-          ! grep -q "===DOS_CTEST_FAILED===" "$RUNNER_TEMP/dos_out.log"
-
       - name: Upload DOS Artifacts
         uses: actions/upload-artifact@v7
         with:
           name: sed-dos-openwatcom
           path: dist/*
+
+  test-msdos:
+    name: DOS OpenWatcom | ${{ matrix.os_label }} (I386)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os_target: msdos-4.0
+            os_label: MS-DOS 4.00
+          - os_target: msdos-2.0
+            os_label: MS-DOS 2.00
+          - os_target: msdos-1.25
+            os_label: MS-DOS 1.25
+    steps:
+      - name: Checkout sed-windows
+        uses: actions/checkout@v7
+
+      - name: Checkout c-ci MS-DOS Orchestrator
+        uses: actions/checkout@v7
+        with:
+          repository: SamuelMarks/c-ci
+          ref: master
+          path: ${{ runner.temp }}/c-ci
+
+      - name: Checkout Bento DOS Image Builder & Serial Communicator
+        uses: actions/checkout@v7
+        with:
+          repository: SamuelMarks/bento
+          ref: multi-os-qemu-aarch64
+          path: ${{ runner.temp }}/bento
+
+      - name: Install QEMU, mtools, Ruby & OpenWatcom Host Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            qemu-system-x86 qemu-utils mtools dosfstools nasm \
+            unzip p7zip-full xz-utils curl ruby ca-certificates cmake git
+
+      - name: Cache OpenWatcom v2 Snapshot
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/watcom-cache
+          key: openwatcom-v2-linux-x64-v1
+
+      - name: Cache Compiled Bento DOS Disk Image (${{ matrix.os_target }})
+        uses: actions/cache@v5
+        with:
+          path: ${{ runner.temp }}/bento/builds
+          key: bento-dos-image-${{ matrix.os_target }}-${{ hashFiles('**/bento/msdos-builder.sh', '**/bento/freedos-builder.sh', '**/bento/packer_templates/scripts/**') }}
+
+      - name: Build and Run CTest on ${{ matrix.os_label }} (I386) via c-ci
+        env:
+          DOS_WATCOM_ROOT: ${{ runner.temp }}/watcom-cache
+          DOS_WORK_DIR: ${{ runner.temp }}/dos-work
+          DOS_BUILD_TYPE: Release
+        run: |
+          sh "$RUNNER_TEMP/c-ci/run_dos_watcom_matrix.sh" \
+            --mode standalone \
+            --os "${{ matrix.os_target }}" \
+            --arch I386 \
+            --bento-dir "$RUNNER_TEMP/bento" \
+            --project "$GITHUB_WORKSPACE"
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
@@ -487,6 +406,7 @@ jobs:
       - qa-c89-and-coverage
       - build-windows-msvc
       - build-dos-openwatcom
+      - test-msdos
     runs-on: ubuntu-latest
     steps:
       - name: Download All Release Artifacts

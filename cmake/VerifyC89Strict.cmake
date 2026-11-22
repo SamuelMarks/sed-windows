@@ -32,12 +32,19 @@ Functions
   a top-level ``.rst:`` documentation block and documents every public
   ``function()`` definition.
 
+.. command:: _sed_verify_signature_doxygen
+
+  Verifies that a top-level C89 function prototype or definition has a
+  preceding ``/** ... */`` Doxygen block, ``@return`` on non-``void``
+  signatures, and an explicit ``@param`` entry for every parameter name.
+
 .. command:: sed_verify_c89_comments_and_doxygen
 
   Verifies that every ``.c`` and ``.h`` file under ``tests/`` contains an
   ``@file`` Doxygen block, zero ``//`` C99 comments outside string/character
-  literals, and ``/** ... */`` Doxygen blocks immediately preceding top-level
-  function definitions.
+  literals, ``/** ... */`` Doxygen blocks on every non-guard ``#define``,
+  ``struct``/``enum`` type and ``/**< ... */`` member field, and complete
+  per-argument ``@param`` / ``@return`` blocks on all prototypes and functions.
 
 .. command:: sed_verify_c89_compiler_syntax
 
@@ -109,6 +116,56 @@ function(sed_verify_cmake_rst_docs _root_dir)
 endfunction()
 
 # -----------------------------------------------------------------------------
+# _sed_verify_signature_doxygen(<file_path> <doc_and_sig>)
+# -----------------------------------------------------------------------------
+function(_sed_verify_signature_doxygen _f _def)
+    if(_def MATCHES [=[[ 	*]+(if|for|while|switch|typedef)[(]]=])
+        return()
+    endif()
+    if(NOT _def MATCHES [[/\*\*]])
+        string(STRIP "${_def}" _snippet)
+        string(LENGTH "${_snippet}" _slen)
+        if(_slen GREATER 80)
+            string(SUBSTRING "${_snippet}" 0 80 _snippet)
+        endif()
+        message(FATAL_ERROR "[VerifyC89Strict] Undocumented C89 function/prototype in ${_f}: ${_snippet}")
+    endif()
+
+    string(REGEX REPLACE "^.*[*]+/${_SED_NL}" "" _sig "${_def}")
+    string(REGEX REPLACE "^[^(]*[(]" "" _plist "${_sig}")
+    string(REGEX REPLACE "[)][^)]*$" "" _plist "${_plist}")
+    string(STRIP "${_plist}" _plist)
+
+    if(NOT "${_plist}" STREQUAL "" AND NOT _plist MATCHES [=^void$=])
+        string(REPLACE "," ";" _pparts "${_plist}")
+        foreach(_ppart IN LISTS _pparts)
+            string(REGEX REPLACE "\\[[^]]*\\]" "" _pclean "${_ppart}")
+            string(STRIP "${_pclean}" _pclean)
+            if("${_pclean}" STREQUAL "" OR _pclean MATCHES [[\\.\\.\\.]])
+                continue()
+            endif()
+            string(REGEX MATCHALL "[A-Za-z_][A-Za-z0-9_]*" _ptoks "${_pclean}")
+            list(LENGTH _ptoks _plen)
+            if(_plen GREATER 0)
+                math(EXPR _pidx "${_plen} - 1")
+                list(GET _ptoks ${_pidx} _pname)
+                if(NOT _def MATCHES "@param(\\[[^]]*\\])?[ ${_SED_TAB}]+${_pname}([^A-Za-z0-9_]|$)")
+                    string(STRIP "${_sig}" _ssnip)
+                    message(FATAL_ERROR
+                        "[VerifyC89Strict] Missing @param documentation for argument '${_pname}' in ${_f}: ${_ssnip}"
+                    )
+                endif()
+            endif()
+        endforeach()
+    endif()
+
+    if(NOT _sig MATCHES [=[^(static[ 	]+)?void[ 	]+]=] AND NOT _def MATCHES [[@return]])
+        string(STRIP "${_sig}" _ssnip)
+        message(FATAL_ERROR "[VerifyC89Strict] Missing @return documentation on non-void function in ${_f}: ${_ssnip}")
+    endif()
+endfunction()
+
+# -----------------------------------------------------------------------------
 # sed_verify_c89_comments_and_doxygen(<root_dir>)
 # -----------------------------------------------------------------------------
 function(sed_verify_c89_comments_and_doxygen _root_dir)
@@ -141,7 +198,7 @@ function(sed_verify_c89_comments_and_doxygen _root_dir)
             endif()
         endforeach()
 
-        # Verify every struct/enum type definition at column 0 has a preceding /** ... */ doc comment
+        # Verify every struct/enum type definition at column 0 and every member field has Doxygen comments
         string(REGEX MATCHALL "(${_SED_NL}/[*][*]([^*]|[*]+[^*/])*[*]+/)?${_SED_NL}(struct|enum)[ ${_SED_TAB}]+[A-Za-z_][A-Za-z0-9_]*[ ${_SED_TAB}${_SED_NL}]*[{]" _types "${_norm}")
         foreach(_tdef IN LISTS _types)
             if(NOT _tdef MATCHES [[/\*\*]])
@@ -150,32 +207,37 @@ function(sed_verify_c89_comments_and_doxygen _root_dir)
             endif()
         endforeach()
 
-        # Verify every top-level function definition in .h/.c has a preceding /** ... */ doc comment and @param/@return
-        string(REGEX MATCHALL "(${_SED_NL}/[*][*]([^*]|[*]+[^*/])*[*]+/)?${_SED_NL}(static[ ${_SED_TAB}]+)?(const[ ${_SED_TAB}]+)?(unsigned[ ${_SED_TAB}]+|signed[ ${_SED_TAB}]+|enum[ ${_SED_TAB}]+[A-Za-z0-9_]+[ ${_SED_TAB}]+|struct[ ${_SED_TAB}]+[A-Za-z0-9_]+[ ${_SED_TAB}]+)?[A-Za-z_][A-Za-z0-9_]*[ ${_SED_TAB}*]+[A-Za-z_][A-Za-z0-9_]*[(][^;${_SED_NL}]*[)][ ${_SED_TAB}]*${_SED_NL}?[{]" _defs "${_norm}")
+        string(REPLACE ";" "__SED_SEMI__" _norm_semi "${_norm}")
+        string(REGEX MATCHALL "${_SED_NL}(struct|enum)[ ${_SED_TAB}]+[A-Za-z_][A-Za-z0-9_]*[ ${_SED_TAB}${_SED_NL}]*[{][^}]*[}]" _type_bodies "${_norm_semi}")
+        foreach(_tbody IN LISTS _type_bodies)
+            string(REGEX REPLACE "^[^{]*[{]" "" _inner "${_tbody}")
+            string(REGEX REPLACE "[}]$" "" _inner "${_inner}")
+            string(REPLACE "${_SED_NL}" ";" _tlines "${_inner}")
+            foreach(_tl IN LISTS _tlines)
+                string(REPLACE "__SED_SEMI__" ";" _tl "${_tl}")
+                string(STRIP "${_tl}" _tls)
+                if("${_tls}" STREQUAL "" OR _tls MATCHES [=^/\*]=] OR _tls MATCHES [=^\*]=])
+                    continue()
+                endif()
+                if(NOT _tls MATCHES [[/\*\*<]])
+                    message(FATAL_ERROR "[VerifyC89Strict] Undocumented struct/enum member in ${_f}: ${_tls}")
+                endif()
+            endforeach()
+        endforeach()
+
+        # Verify every top-level function prototype in .h files has /** ... */ and per-arg @param/@return
+        if(_f MATCHES [[\.h$]])
+            string(REGEX MATCHALL "(${_SED_NL}/[*][*]([^*]|[*]+[^*/])*[*]+/)?${_SED_NL}(const[ ${_SED_TAB}]+)?(unsigned[ ${_SED_TAB}]+|signed[ ${_SED_TAB}]+|enum[ ${_SED_TAB}]+[A-Za-z0-9_]+[ ${_SED_TAB}]+|struct[ ${_SED_TAB}]+[A-Za-z0-9_]+[ ${_SED_TAB}]+)?[A-Za-z_][A-Za-z0-9_]*[ ${_SED_TAB}*]+[A-Za-z_][A-Za-z0-9_]*[(][^;{]*[)]([ ${_SED_TAB}]+SED_HOOK_NORETURN)?[ ${_SED_TAB}]*__SED_SEMI__" _decls "${_norm_semi}")
+            foreach(_decl IN LISTS _decls)
+                string(REPLACE "__SED_SEMI__" ";" _decl "${_decl}")
+                _sed_verify_signature_doxygen("${_f}" "${_decl}")
+            endforeach()
+        endif()
+
+        # Verify every top-level function definition in .h/.c has /** ... */ and per-arg @param/@return
+        string(REGEX MATCHALL "(${_SED_NL}/[*][*]([^*]|[*]+[^*/])*[*]+/)?${_SED_NL}(static[ ${_SED_TAB}]+)?(const[ ${_SED_TAB}]+)?(unsigned[ ${_SED_TAB}]+|signed[ ${_SED_TAB}]+|enum[ ${_SED_TAB}]+[A-Za-z0-9_]+[ ${_SED_TAB}]+|struct[ ${_SED_TAB}]+[A-Za-z0-9_]+[ ${_SED_TAB}]+)?[A-Za-z_][A-Za-z0-9_]*[ ${_SED_TAB}*]+[A-Za-z_][A-Za-z0-9_]*[(][^;{]*[)][ ${_SED_TAB}]*${_SED_NL}?[{]" _defs "${_norm}")
         foreach(_def IN LISTS _defs)
-            if(_def MATCHES [=[[ 	*]+(if|for|while|switch)[(]]=])
-                continue()
-            endif()
-            if(NOT _def MATCHES [[/\*\*]])
-                string(STRIP "${_def}" _snippet)
-                string(LENGTH "${_snippet}" _slen)
-                if(_slen GREATER 80)
-                    string(SUBSTRING "${_snippet}" 0 80 _snippet)
-                endif()
-                message(FATAL_ERROR "[VerifyC89Strict] Undocumented C89 function in ${_f}: ${_snippet}")
-            endif()
-            # Extract signature after closing */ and verify @param and @return tags
-            string(REGEX REPLACE "^.*[*]+/${_SED_NL}" "" _sig "${_def}")
-            if(NOT _sig MATCHES [=[[(][ 	]*void[ 	]*[)]]=])
-                if(NOT _def MATCHES [[@param]])
-                    string(STRIP "${_sig}" _ssnip)
-                    message(FATAL_ERROR "[VerifyC89Strict] Missing @param documentation on function in ${_f}: ${_ssnip}")
-                endif()
-            endif()
-            if(NOT _sig MATCHES [=[^(static[ 	]+)?void[ 	]+]=] AND NOT _def MATCHES [[@return]])
-                string(STRIP "${_sig}" _ssnip)
-                message(FATAL_ERROR "[VerifyC89Strict] Missing @return documentation on non-void function in ${_f}: ${_ssnip}")
-            endif()
+            _sed_verify_signature_doxygen("${_f}" "${_def}")
         endforeach()
     endforeach()
 endfunction()
