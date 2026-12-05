@@ -11,36 +11,59 @@ POSIX/DOS/MSVC polyfill linking via ``auto-win-msvc``, strict ISO C89 test
 suite compilation and execution, C coverage instrumentation, and CPack
 packaging (``ZIP``, ``NSIS``, ``WIX``).
 
+Options and Cache Variables
+^^^^^^^^^^^^^^^^^^^^^^^^^^^
+
+``SED_TARGET_DOS``
+  Target 32-bit Protected-Mode MS-DOS via OpenWatcom v2 (auto-enabled when
+  ``WATCOM`` is set, ``CMAKE_SYSTEM_NAME`` is ``DOS``, or ``CMAKE_C_COMPILER_ID``
+  matches ``Watcom``).
+
+``SED_ENABLE_COVERAGE``
+  Enable ``gcov``/``lcov`` (GCC/Clang) or ``/Zi`` PDB (MSVC) C code coverage
+  instrumentation and register the ``coverage`` verification target.
+
+``SED_STATIC_CRT``
+  Link the MSVC C runtime statically (``/MT`` / ``/MTd``) when ``ON`` (default)
+  or dynamically (``/MD`` / ``/MDd``) when ``OFF``.
+
+``AUTO_WIN_MSVC_DIR``
+  Optional path to a local ``auto-win-msvc`` checkout; when empty (default),
+  fetches the latest remote ``origin/master`` via ``FetchContent``.
+
+``AUTO_WIN_MSVC_USE_REMOTE``
+  Force fetching the latest remote ``auto-win-msvc`` ``origin/master`` even when
+  ``AUTO_WIN_MSVC_DIR`` is set.
+
+``SED_SOURCE_DIR``
+  Optional path to an unmodified GNU ``sed`` ``4.10`` source directory; when
+  omitted, uses ``../sed``/``./sed`` if present or fetches and SHA-256 verifies
+  ``sed-4.10.tar.xz``.
+
 Functions
 ^^^^^^^^^
 
 .. command:: _sed_configure_upstream_target
 
-  Applies include directories, ``HAVE_CONFIG_H``, and target-specific compiler
-  flags (MSVC ``/std:c11`` + ``/FIconfig.h``, OpenWatcom ``wcl386 -bt=dos -mf
-  -3r`` + ``-fi=config.h``, or host GCC/Clang ``-include config.h``) to an
-  upstream GNU ``sed`` target::
+  Applies ``BEFORE PRIVATE`` include directories, ``HAVE_CONFIG_H``, C11
+  standard properties, MSVC CRT linkage properties, and target-specific
+  compiler options (MSVC ``/FIconfig.h``, OpenWatcom ``wcl386 -bt=dos -mf -3r``
+  + ``-fi=config.h``, or host GCC/Clang ``-include config.h``) to an upstream
+  GNU ``sed`` target::
 
     _sed_configure_upstream_target(<target_name>)
 
 .. command:: _sed_apply_strict_c89_flags
 
-  Applies strict ISO C89/C90 conformance and maximum warning-as-error flags
-  (``-std=c89 -pedantic-errors -Werror`` on GCC/Clang, ``/W4 /WX`` on MSVC, and
+  Applies strict ISO C89/C90 conformance properties, preprocessor definitions,
+  and maximum warning-as-error compiler options (``-pedantic-errors -Werror``
+  with ``C_STANDARD 90`` on GCC/Clang, ``/W4 /WX /TC`` on MSVC, and
   ``-za -w4 -wx`` on OpenWatcom) to a test library or executable target::
 
     _sed_apply_strict_c89_flags(<target_name>)
 #]=======================================================================]
 
-cmake_minimum_required(VERSION 3.16)
-
-if(DEFINED ENV{GIT_CONFIG_COUNT})
-    unset(ENV{GIT_CONFIG_COUNT})
-endif()
-
-if((CMAKE_SYSTEM_NAME STREQUAL "Windows" OR CMAKE_SYSTEM_NAME STREQUAL "DOS") AND CMAKE_HOST_SYSTEM_NAME STREQUAL "Darwin")
-    set(CMAKE_OSX_ARCHITECTURES "")
-endif()
+cmake_minimum_required(VERSION 3.24)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "DOS" AND NOT CMAKE_C_COMPILER)
     set(_SED_WATCOM_HINTS "")
@@ -53,74 +76,31 @@ if(CMAKE_SYSTEM_NAME STREQUAL "DOS" AND NOT CMAKE_C_COMPILER)
     if(_SED_WCL386)
         set(CMAKE_C_COMPILER "${_SED_WCL386}" CACHE FILEPATH "OpenWatcom 32-bit C compiler" FORCE)
         set(CMAKE_SYSTEM_PROCESSOR "I386" CACHE STRING "DOS target processor" FORCE)
-        string(APPEND CMAKE_C_FLAGS_INIT " -bt=dos -mf -3r -zq")
-    endif()
-endif()
-
-if(MSVC AND NOT CMAKE_HOST_WIN32 AND NOT CMAKE_NM)
-    find_program(_SED_HOST_NM
-        NAMES llvm-nm x86_64-w64-mingw32-nm nm
-        PATHS /opt/homebrew/opt/llvm/bin /usr/local/opt/llvm/bin
-    )
-    if(_SED_HOST_NM)
-        set(CMAKE_NM "${_SED_HOST_NM}" CACHE FILEPATH "Path to nm" FORCE)
     endif()
 endif()
 
 project(sed_windows VERSION 4.10.0 LANGUAGES C)
 
-set(_sed_unused_ci_vars
-    "${CDD_DEPS}"
-    "${SED_WINDOWS_BUILD_TESTING}"
-    "${SED_WINDOWS_TESTING}"
-    "${sed_windows_TESTING}"
-)
-unset(_sed_unused_ci_vars)
-
-if(MSVC AND NOT CMAKE_HOST_WIN32)
-    foreach(_flag_var
-        CMAKE_C_FLAGS CMAKE_C_FLAGS_DEBUG CMAKE_C_FLAGS_RELEASE
-        CMAKE_C_FLAGS_RELWITHDEBINFO CMAKE_C_FLAGS_MINSIZEREL
-    )
-        if(DEFINED ${_flag_var})
-            string(REPLACE "/Zi" "/Z7" ${_flag_var} "${${_flag_var}}")
-        endif()
-    endforeach()
-    add_link_options(/MANIFEST:NO /DEBUG:NONE /INCREMENTAL:NO)
-endif()
-
 include(CTest)
 include(FetchContent)
+include(GNUInstallDirs)
 
 option(SED_TARGET_DOS "Target 32-bit Protected-Mode MS-DOS via OpenWatcom" OFF)
-option(SED_ENABLE_COVERAGE "Enable gcov/lcov C code coverage instrumentation" OFF)
+option(SED_ENABLE_COVERAGE "Enable C code coverage instrumentation" OFF)
 option(SED_STATIC_CRT "Link MSVC runtime statically (/MT)" ON)
 option(AUTO_WIN_MSVC_USE_REMOTE "Force fetching latest remote auto-win-msvc origin/master even if AUTO_WIN_MSVC_DIR is set" OFF)
 
 if(WATCOM OR CMAKE_SYSTEM_NAME STREQUAL "DOS" OR CMAKE_C_COMPILER_ID MATCHES "Watcom")
     set(SED_TARGET_DOS ON CACHE BOOL "Target 32-bit Protected-Mode MS-DOS via OpenWatcom" FORCE)
-    if(DEFINED CMAKE_C_FLAGS)
-        string(REGEX REPLACE "[ ]*-fi=[^ \"]*openwatcom_compat\\.h" "" _sed_clean_c_flags "${CMAKE_C_FLAGS}")
-        set(CMAKE_C_FLAGS "${_sed_clean_c_flags} -os -s -zm" CACHE STRING "Flags used by the C compiler" FORCE)
-    endif()
-    foreach(_ow_dbg_var CMAKE_C_FLAGS_DEBUG CMAKE_C_FLAGS_RELWITHDEBINFO)
-        if(DEFINED ${_ow_dbg_var})
-            string(REGEX REPLACE "(^|[ ])-d[0-9a-z+]*" "" _sed_dbg_clean "${${_ow_dbg_var}}")
-            set(${_ow_dbg_var} "${_sed_dbg_clean} -os -s -zm" CACHE STRING "" FORCE)
-        endif()
-    endforeach()
-    foreach(_ow_ld_var CMAKE_EXE_LINKER_FLAGS CMAKE_EXE_LINKER_FLAGS_DEBUG CMAKE_EXE_LINKER_FLAGS_RELWITHDEBINFO)
-        if(DEFINED ${_ow_ld_var})
-            string(REGEX REPLACE "[ ]*option[ ]+stack=[0-9]+" "" _sed_ld_clean "${${_ow_ld_var}}")
-            string(REGEX REPLACE "debug[ ]+(watcom[ ]+)?all" "" _sed_ld_clean "${_sed_ld_clean}")
-            set(${_ow_ld_var} "${_sed_ld_clean}" CACHE STRING "" FORCE)
-        endif()
-    endforeach()
 endif()
 
 # -----------------------------------------------------------------------------
 # 1. Fetch Latest auto-win-msvc master (or Use Explicit AUTO_WIN_MSVC_DIR)
 # -----------------------------------------------------------------------------
+if(DEFINED ENV{GIT_CONFIG_COUNT})
+    unset(ENV{GIT_CONFIG_COUNT})
+endif()
+
 if(DEFINED FETCHCONTENT_SOURCE_DIR_AUTO_WIN_MSVC AND NOT "${FETCHCONTENT_SOURCE_DIR_AUTO_WIN_MSVC}" STREQUAL "")
     set(_AWM_DEFAULT_DIR "${FETCHCONTENT_SOURCE_DIR_AUTO_WIN_MSVC}")
 elseif(DEFINED ENV{AUTO_WIN_MSVC_DIR} AND NOT "$ENV{AUTO_WIN_MSVC_DIR}" STREQUAL "")
@@ -131,13 +111,16 @@ endif()
 set(AUTO_WIN_MSVC_DIR "${_AWM_DEFAULT_DIR}" CACHE PATH
     "Optional path to local auto-win-msvc checkout; when empty, fetches latest origin/master")
 set(_AWM_LOCAL_DIR "${AUTO_WIN_MSVC_DIR}")
-set(_SAVED_BUILD_TESTING "${BUILD_TESTING}")
-set(BUILD_TESTING OFF CACHE BOOL "" FORCE)
-set(AUTO_WIN_MSVC_BUILD_TESTING OFF CACHE BOOL "" FORCE)
-set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+
 if(SED_STATIC_CRT)
-    set(AUTO_WIN_MSVC_CRT "Static" CACHE STRING "" FORCE)
+    set(AUTO_WIN_MSVC_CRT "Static" CACHE STRING "auto-win-msvc CRT linkage" FORCE)
+else()
+    set(AUTO_WIN_MSVC_CRT "Shared" CACHE STRING "auto-win-msvc CRT linkage" FORCE)
 endif()
+
+set(BUILD_TESTING OFF)
+set(AUTO_WIN_MSVC_BUILD_TESTING OFF)
+set(BUILD_SHARED_LIBS OFF)
 
 if(NOT AUTO_WIN_MSVC_USE_REMOTE AND NOT "${_AWM_LOCAL_DIR}" STREQUAL "" AND EXISTS "${_AWM_LOCAL_DIR}/CMakeLists.txt")
     get_filename_component(_AWM_LOCAL_DIR "${_AWM_LOCAL_DIR}" ABSOLUTE)
@@ -164,7 +147,10 @@ else()
     )
 endif()
 FetchContent_MakeAvailable(auto_win_msvc)
-set(BUILD_TESTING "${_SAVED_BUILD_TESTING}" CACHE BOOL "" FORCE)
+
+unset(BUILD_TESTING)
+unset(AUTO_WIN_MSVC_BUILD_TESTING)
+unset(BUILD_SHARED_LIBS)
 
 include("${auto_win_msvc_SOURCE_DIR}/cmake/AutoWinMsvcTransform.cmake")
 
@@ -198,9 +184,6 @@ message(STATUS "[sed-windows] Upstream GNU sed 4.10 source dir: ${SED_SOURCE_DIR
 # -----------------------------------------------------------------------------
 # 3. Generate Build-Time Headers & SHA-256 Manifest in ${CMAKE_BINARY_DIR}
 # -----------------------------------------------------------------------------
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerateSedHeaders.cmake"
-)
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerateSedHeaders.cmake")
 
 sed_extract_upstream_version("${SED_SOURCE_DIR}" SED_VERSION)
@@ -371,8 +354,19 @@ else()
 endif()
 
 # -----------------------------------------------------------------------------
-# 5. Helper to Apply Upstream Compilation Flags & Strict Include Ordering
+# 5. Target Configuration Helpers & Coverage Interface Target
 # -----------------------------------------------------------------------------
+add_library(sed_coverage_flags INTERFACE)
+if(SED_ENABLE_COVERAGE)
+    if(CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(sed_coverage_flags INTERFACE --coverage -O0 -g)
+        target_link_options(sed_coverage_flags INTERFACE --coverage)
+    elseif(MSVC)
+        target_compile_options(sed_coverage_flags INTERFACE /Zi /Od)
+        target_link_options(sed_coverage_flags INTERFACE /DEBUG:FULL)
+    endif()
+endif()
+
 function(_sed_configure_upstream_target _tgt)
     if(SED_TARGET_DOS)
         target_include_directories(${_tgt} BEFORE PRIVATE
@@ -391,17 +385,23 @@ function(_sed_configure_upstream_target _tgt)
             "${SED_SOURCE_DIR}/lib"
         )
     endif()
-    if(_tgt STREQUAL "libsed_gnulib")
-        target_link_libraries(${_tgt} PUBLIC auto-win-msvc)
-    endif()
+
+    target_compile_definitions(${_tgt} PRIVATE HAVE_CONFIG_H=1)
 
     if(MSVC)
         if(SED_STATIC_CRT)
-            set_property(TARGET ${_tgt} PROPERTY
-                MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+            set(_sed_crt "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        else()
+            set(_sed_crt "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
         endif()
+        target_compile_features(${_tgt} PRIVATE c_std_11)
+        set_target_properties(${_tgt} PROPERTIES
+            C_STANDARD 11
+            C_STANDARD_REQUIRED ON
+            C_EXTENSIONS ON
+            MSVC_RUNTIME_LIBRARY "${_sed_crt}"
+        )
         target_compile_options(${_tgt} PRIVATE
-            /std:c11
             /utf-8
             "/FI${SED_GEN_DIR}/config.h"
             /wd4018 /wd4090 /wd4100 /wd4101 /wd4116 /wd4127 /wd4146
@@ -409,12 +409,19 @@ function(_sed_configure_upstream_target _tgt)
             /wd4457 /wd4459 /wd4701 /wd4702 /wd4706 /wd4996
         )
     elseif(SED_TARGET_DOS)
+        target_compile_definitions(${_tgt} PRIVATE OPENWATCOM_COMPAT_H=1)
         target_compile_options(${_tgt} PRIVATE
-            -bt=dos -mf -3r -za99 -ze -aa -zq -wcd=124 -wcd=136 -wcd=201 -wcd=202 -wcd=303
+            -bt=dos -mf -3r -ot -s -zm -d0 -za99 -ze -aa -zq
+            -wcd=124 -wcd=136 -wcd=201 -wcd=202 -wcd=303
             "-fi=${SED_GEN_DIR}/config.h"
         )
     else()
-        set_target_properties(${_tgt} PROPERTIES C_STANDARD 11 C_EXTENSIONS ON)
+        target_compile_features(${_tgt} PRIVATE c_std_11)
+        set_target_properties(${_tgt} PROPERTIES
+            C_STANDARD 11
+            C_STANDARD_REQUIRED ON
+            C_EXTENSIONS ON
+        )
         target_compile_options(${_tgt} PRIVATE
             -include "${SED_GEN_DIR}/config.h"
             -Wno-unused-parameter
@@ -426,78 +433,70 @@ endfunction()
 # -----------------------------------------------------------------------------
 # 6. Build libsed_gnulib and Production sed Executable
 # -----------------------------------------------------------------------------
-add_library(libsed_gnulib STATIC ${SED_GNULIB_ACTIVE_SOURCES})
+add_library(libsed_gnulib STATIC)
+target_sources(libsed_gnulib PRIVATE ${SED_GNULIB_ACTIVE_SOURCES})
+target_link_libraries(libsed_gnulib PUBLIC auto-win-msvc)
 _sed_configure_upstream_target(libsed_gnulib)
 
-add_executable(sed
+add_executable(sed)
+target_sources(sed PRIVATE
     ${SED_CORE_ACTIVE_SOURCES}
     "${SED_GEN_DIR}/version.c"
 )
-target_link_libraries(sed PRIVATE libsed_gnulib)
+target_link_libraries(sed PRIVATE libsed_gnulib sed_coverage_flags)
 _sed_configure_upstream_target(sed)
 
 if(SED_TARGET_DOS)
     target_link_options(sed PRIVATE "option" "eliminate,stack=524288")
 endif()
 
-if(SED_ENABLE_COVERAGE AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-    target_compile_options(sed PRIVATE --coverage -O0 -g)
-    target_link_options(sed PRIVATE --coverage)
-endif()
-
 # -----------------------------------------------------------------------------
 # 7. Strict ISO C89 Test Suite (BUILD_TESTING)
 # -----------------------------------------------------------------------------
 if(BUILD_TESTING)
-    # Build libsed_testable for white-box fault-injection & DOS in-process tests
-    add_library(libsed_testable STATIC
+    add_library(libsed_testable STATIC)
+    target_sources(libsed_testable PRIVATE
         ${SED_CORE_ACTIVE_SOURCES}
         "${SED_GEN_DIR}/version.c"
     )
-    target_link_libraries(libsed_testable PUBLIC libsed_gnulib)
+    target_link_libraries(libsed_testable PUBLIC libsed_gnulib sed_coverage_flags)
     _sed_configure_upstream_target(libsed_testable)
     target_include_directories(libsed_testable BEFORE PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests")
     target_compile_definitions(libsed_testable PRIVATE
         SED_TESTABLE_BUILD=1
         main=sed_testable_main
+        $<$<BOOL:${SED_TARGET_DOS}>:lint=1>
     )
-    if(SED_TARGET_DOS)
-        target_compile_definitions(libsed_testable PRIVATE lint=1)
-    endif()
-
-    if(SED_ENABLE_COVERAGE AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-        target_compile_options(libsed_testable PRIVATE --coverage -O0 -g)
-        target_link_libraries(libsed_testable PUBLIC --coverage)
-    endif()
 
     function(_sed_apply_strict_c89_flags _test_tgt)
-        target_include_directories(${_test_tgt} PRIVATE
-            "${CMAKE_CURRENT_SOURCE_DIR}/tests"
-            "${SED_GEN_DIR}"
-        )
         if(MSVC)
             if(SED_STATIC_CRT)
-                set_property(TARGET ${_test_tgt} PROPERTY
-                    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+                set(_sed_crt "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+            else()
+                set(_sed_crt "MultiThreaded$<$<CONFIG:Debug>:Debug>DLL")
             endif()
-            target_compile_options(${_test_tgt} PRIVATE /W4 /WX /TC /utf-8 /D_CRT_SECURE_NO_WARNINGS)
+            set_target_properties(${_test_tgt} PROPERTIES
+                C_STANDARD 90
+                C_STANDARD_REQUIRED ON
+                C_EXTENSIONS OFF
+                MSVC_RUNTIME_LIBRARY "${_sed_crt}"
+            )
+            target_compile_definitions(${_test_tgt} PRIVATE _CRT_SECURE_NO_WARNINGS)
+            target_compile_options(${_test_tgt} PRIVATE /W4 /WX /TC /utf-8)
         elseif(SED_TARGET_DOS)
+            target_compile_definitions(${_test_tgt} PRIVATE OPENWATCOM_COMPAT_H=1)
             # Strict ANSI C89 (-za, NOT -za99) with warnings-as-errors (-w4 -wx)
-            target_compile_options(${_test_tgt} PRIVATE -bt=dos -mf -3r -za -zq -w4 -wx)
-            if(TARGET ${_test_tgt})
-                get_target_property(_ttype ${_test_tgt} TYPE)
-                if(_ttype STREQUAL "EXECUTABLE")
-                    target_link_options(${_test_tgt} PRIVATE "option" "eliminate,stack=163840")
-                endif()
-            endif()
+            target_compile_options(${_test_tgt} PRIVATE
+                -bt=dos -mf -3r -ot -s -zm -d0 -za -zq -w4 -wx
+            )
         else()
             set_target_properties(${_test_tgt} PROPERTIES
                 C_STANDARD 90
                 C_STANDARD_REQUIRED ON
                 C_EXTENSIONS OFF
             )
+            target_compile_definitions(${_test_tgt} PRIVATE _POSIX_C_SOURCE=200809L)
             target_compile_options(${_test_tgt} PRIVATE
-                -std=c89
                 -pedantic
                 -pedantic-errors
                 -Wall
@@ -508,28 +507,26 @@ if(BUILD_TESTING)
                 -Wmissing-prototypes
                 -Wold-style-definition
             )
-            if(SED_ENABLE_COVERAGE AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
-                target_compile_options(${_test_tgt} PRIVATE --coverage -O0 -g)
-                get_target_property(_ttype ${_test_tgt} TYPE)
-                if(_ttype STREQUAL "EXECUTABLE")
-                    target_link_options(${_test_tgt} PRIVATE --coverage)
-                endif()
-            endif()
         endif()
     endfunction()
 
-    add_library(sed_test_harness STATIC "${CMAKE_CURRENT_SOURCE_DIR}/tests/sed_test_harness.c")
+    add_library(sed_test_harness STATIC)
+    target_sources(sed_test_harness PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests/sed_test_harness.c")
+    target_include_directories(sed_test_harness BEFORE PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+        "${SED_GEN_DIR}"
+    )
+    target_link_libraries(sed_test_harness PUBLIC sed_coverage_flags)
     _sed_apply_strict_c89_flags(sed_test_harness)
-    if(NOT MSVC AND NOT SED_TARGET_DOS)
-        target_compile_definitions(sed_test_harness PRIVATE _POSIX_C_SOURCE=200809L)
-    endif()
 
-    add_library(sed_test_inproc STATIC "${CMAKE_CURRENT_SOURCE_DIR}/tests/sed_test_inproc.c")
-    _sed_apply_strict_c89_flags(sed_test_inproc)
-    if(NOT MSVC AND NOT SED_TARGET_DOS)
-        target_compile_definitions(sed_test_inproc PRIVATE _POSIX_C_SOURCE=200809L)
-    endif()
+    add_library(sed_test_inproc STATIC)
+    target_sources(sed_test_inproc PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests/sed_test_inproc.c")
+    target_include_directories(sed_test_inproc BEFORE PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests"
+        "${SED_GEN_DIR}"
+    )
     target_link_libraries(sed_test_inproc PUBLIC libsed_testable sed_test_harness)
+    _sed_apply_strict_c89_flags(sed_test_inproc)
 
     set(_SED_C89_TESTS
         t_hygien:test_upstream_immutability.c
@@ -543,32 +540,35 @@ if(BUILD_TESTING)
         string(REPLACE ":" ";" _parts "${_spec}")
         list(GET _parts 0 _exe_name)
         list(GET _parts 1 _src_file)
-        if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_src_file}")
-            add_executable(${_exe_name} "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_src_file}")
-            _sed_apply_strict_c89_flags(${_exe_name})
-            if(NOT MSVC AND NOT SED_TARGET_DOS)
-                target_compile_definitions(${_exe_name} PRIVATE _POSIX_C_SOURCE=200809L)
-            endif()
-            if(_exe_name STREQUAL "t_white" OR _exe_name STREQUAL "t_cli")
-                target_link_libraries(${_exe_name} PRIVATE sed_test_inproc)
-            elseif(SED_TARGET_DOS AND NOT _exe_name STREQUAL "t_hygien")
-                target_compile_definitions(${_exe_name} PRIVATE SED_DOS_INPROC=1)
-                target_link_libraries(${_exe_name} PRIVATE sed_test_inproc)
-            else()
-                target_link_libraries(${_exe_name} PRIVATE sed_test_harness)
-            endif()
-            if(NOT _exe_name STREQUAL "t_white")
-                add_dependencies(${_exe_name} sed)
-            endif()
 
-            if(SED_TARGET_DOS)
-                add_test(NAME ${_exe_name} COMMAND ${_exe_name})
-            else()
-                add_test(
-                    NAME ${_exe_name}
-                    COMMAND ${_exe_name} "$<TARGET_FILE:sed>"
-                )
-            endif()
+        add_executable(${_exe_name})
+        target_sources(${_exe_name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_src_file}")
+        _sed_apply_strict_c89_flags(${_exe_name})
+
+        if(SED_TARGET_DOS)
+            target_link_options(${_exe_name} PRIVATE "option" "eliminate,stack=163840")
+        endif()
+
+        if(_exe_name STREQUAL "t_white" OR _exe_name STREQUAL "t_cli")
+            target_link_libraries(${_exe_name} PRIVATE sed_test_inproc)
+        elseif(SED_TARGET_DOS AND NOT _exe_name STREQUAL "t_hygien")
+            target_compile_definitions(${_exe_name} PRIVATE SED_DOS_INPROC=1)
+            target_link_libraries(${_exe_name} PRIVATE sed_test_inproc)
+        else()
+            target_link_libraries(${_exe_name} PRIVATE sed_test_harness)
+        endif()
+
+        if(NOT _exe_name STREQUAL "t_white")
+            add_dependencies(${_exe_name} sed)
+        endif()
+
+        if(SED_TARGET_DOS)
+            add_test(NAME ${_exe_name} COMMAND ${_exe_name})
+        else()
+            add_test(
+                NAME ${_exe_name}
+                COMMAND ${_exe_name} "$<TARGET_FILE:sed>"
+            )
         endif()
     endforeach()
 
@@ -610,7 +610,7 @@ if(BUILD_TESTING)
                 "-DSED_GEN_DIR=${SED_GEN_DIR}"
                 -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/VerifyC89Strict.cmake"
         )
-        if(SED_ENABLE_COVERAGE)
+        if(SED_ENABLE_COVERAGE AND CMAKE_C_COMPILER_ID MATCHES "GNU|Clang")
             add_custom_target(coverage
                 COMMAND "${CMAKE_COMMAND}"
                     "-DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}"
@@ -621,6 +621,8 @@ if(BUILD_TESTING)
                     "-DPROJECT_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
                     "-DBUILD_DIR=${CMAKE_CURRENT_BINARY_DIR}"
                     "-DLCOV_OUT=${CMAKE_CURRENT_BINARY_DIR}/lcov.info"
+                    "-DCOMPILER_ID=${CMAKE_C_COMPILER_ID}"
+                    "-DC_COMPILER=${CMAKE_C_COMPILER}"
                     -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/VerifyCoverage.cmake"
                 WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
                 DEPENDS sed t_hygien t_cli t_cmds t_reg410 t_white
@@ -634,23 +636,21 @@ endif()
 # -----------------------------------------------------------------------------
 # 8. Install & CPack Rules
 # -----------------------------------------------------------------------------
-install(TARGETS sed RUNTIME DESTINATION bin)
+install(TARGETS sed RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
 
-if(SED_TARGET_DOS)
-    if(DEFINED ENV{WATCOM})
-        foreach(_ext dos32a.exe dos4gw.exe)
-            if(EXISTS "$ENV{WATCOM}/binw/${_ext}")
-                install(FILES "$ENV{WATCOM}/binw/${_ext}" DESTINATION bin)
-            endif()
-        endforeach()
-    endif()
+if(SED_TARGET_DOS AND DEFINED ENV{WATCOM})
+    foreach(_ext dos32a.exe dos4gw.exe)
+        if(EXISTS "$ENV{WATCOM}/binw/${_ext}")
+            install(FILES "$ENV{WATCOM}/binw/${_ext}" DESTINATION "${CMAKE_INSTALL_BINDIR}")
+        endif()
+    endforeach()
 endif()
 
 install(FILES
     "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE-APACHE"
     "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE-CC0"
     "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE-MIT"
-    DESTINATION share/licenses/sed-windows
+    DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/sed-windows"
 )
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/CPackConfig.cmake")

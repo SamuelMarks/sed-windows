@@ -283,13 +283,31 @@ static int _sed_w_has_inplace(const char *const *args) {
   }
   return 0;
 }
+static int _sed_w_has_unbuffered(const char *const *args) {
+  size_t i;
+  if (args == NULL) {
+    return 0;
+  }
+  for (i = 0U; args[i] != NULL; ++i) {
+    const char *a = args[i];
+    if (strcmp(a, ${_SED_GH_DQ}-u${_SED_GH_DQ}) == 0 ||
+        strcmp(a, ${_SED_GH_DQ}--unbuffered${_SED_GH_DQ}) == 0) {
+      return 1;
+    }
+  }
+  return 0;
+}
+static unsigned char g_sed_dos125_in_buf[4096];
+static int g_sed_dos125_in_ready = 0;
 int sed_watcom_inproc_begin(const char *const *args, const char *in_path,
                             const char *out_path, const char *err_path,
                             int saved[4]) {
   int idx;
   int reserve_two_files = (_sed_w_count_file_cmds(args) >= 2);
   int is_inplace = _sed_w_has_inplace(args);
+  int is_unbuffered = _sed_w_has_unbuffered(args);
   sed_watcom_fix_dos125_iosys();
+  g_sed_dos125_in_ready = 0;
   if (_osmajor >= 2) {
     g_sed_watcom_pre_fds = 0UL;
     for (idx = 5; idx < 29; ++idx) {
@@ -327,6 +345,8 @@ int sed_watcom_inproc_begin(const char *const *args, const char *in_path,
   }
   {
     int has_input = 0;
+    int in_eof = 0;
+    size_t in_len = 0U;
     FILE *probe;
     for (idx = 5; idx <= 8; ++idx) {
       (void)_close(idx);
@@ -335,11 +355,26 @@ int sed_watcom_inproc_begin(const char *const *args, const char *in_path,
     if (probe == NULL) {
       return -1;
     }
-    if (fgetc(probe) != EOF) {
-      has_input = 1;
+    in_len = fread(g_sed_dos125_in_buf, 1U, sizeof(g_sed_dos125_in_buf), probe);
+    if (feof(probe) != 0 || fgetc(probe) == EOF) {
+      in_eof = 1;
     }
     fclose(probe);
-    if (has_input) {
+    if (in_len > 0U || !in_eof) {
+      has_input = 1;
+    }
+    if (in_eof && !is_unbuffered) {
+      if (freopen(${_SED_GH_DQ}CON${_SED_GH_DQ}, ${_SED_GH_DQ}rb${_SED_GH_DQ}, stdin) == NULL) {
+        return -1;
+      }
+      (void)setvbuf(stdin, (char *)g_sed_dos125_in_buf, _IOFBF,
+                    sizeof(g_sed_dos125_in_buf));
+      stdin->_flag &= ~(_ISTTY | _EOF | _SFERR | _UNGET);
+      stdin->_flag |= _READ | _BINARY;
+      stdin->_ptr = g_sed_dos125_in_buf;
+      stdin->_cnt = (int)in_len;
+      g_sed_dos125_in_ready = 1;
+    } else if (has_input) {
       if (freopen(in_path, ${_SED_GH_DQ}rb${_SED_GH_DQ}, stdin) == NULL) {
         (void)freopen(${_SED_GH_DQ}CON${_SED_GH_DQ}, ${_SED_GH_DQ}r${_SED_GH_DQ}, stdin);
         return -1;
@@ -438,6 +473,7 @@ void sed_watcom_inproc_end(const int saved[4]) {
     }
     return;
   }
+  g_sed_dos125_in_ready = 0;
   (void)freopen(${_SED_GH_DQ}CON${_SED_GH_DQ}, ${_SED_GH_DQ}r${_SED_GH_DQ}, stdin);
   (void)freopen(${_SED_GH_DQ}CON${_SED_GH_DQ}, ${_SED_GH_DQ}w${_SED_GH_DQ}, stderr);
   (void)freopen(${_SED_GH_DQ}CON${_SED_GH_DQ}, ${_SED_GH_DQ}w${_SED_GH_DQ}, stdout);
@@ -472,6 +508,7 @@ void sed_watcom_inproc_end(const int saved[4]) {
   }
 }
 int sed_watcom_err_begin(const char *err_path, int saved[2]) {
+  sed_watcom_fix_dos125_iosys();
   if (_osmajor >= 2) {
     g_sed_w_fe = fopen(err_path, ${_SED_GH_DQ}wb${_SED_GH_DQ});
     if (g_sed_w_fe == NULL) {
@@ -510,6 +547,7 @@ void sed_watcom_err_end(const int saved[2]) {
   (void)freopen(${_SED_GH_DQ}CON${_SED_GH_DQ}, ${_SED_GH_DQ}w${_SED_GH_DQ}, stdout);
 }
 FILE *sed_watcom_popen(const char *cmd, const char *type) {
+  static unsigned char s_dos125_echo_buf[256];
   const char *p = cmd;
   if (p == NULL || type == NULL) {
     return NULL;
@@ -519,26 +557,51 @@ FILE *sed_watcom_popen(const char *cmd, const char *type) {
   }
   if (type[0] == 'r' && strncmp(p, ${_SED_GH_DQ}echo${_SED_GH_DQ}, 4) == 0 &&
       (p[4] == (char)0 || p[4] == ' ' || p[4] == 9)) {
-    FILE *tf = fopen(${_SED_GH_DQ}SEDP0000.TMP${_SED_GH_DQ}, ${_SED_GH_DQ}wb${_SED_GH_DQ});
-    if (tf == NULL) {
-      return NULL;
-    }
     p += 4;
     if (*p == ' ' || *p == 9) {
       ++p;
     }
-    while (*p != (char)0) {
-      if (*p != 34 && *p != 39) {
-        (void)fputc((unsigned char)*p, tf);
+    if (_osmajor < 2U) {
+      size_t elen = 0U;
+      FILE *tf = fopen(${_SED_GH_DQ}CON${_SED_GH_DQ}, ${_SED_GH_DQ}rb${_SED_GH_DQ});
+      if (tf == NULL) {
+        return NULL;
       }
-      ++p;
+      while (*p != (char)0 && elen + 2U < sizeof(s_dos125_echo_buf)) {
+        if (*p != 34 && *p != 39) {
+          s_dos125_echo_buf[elen++] = (unsigned char)*p;
+        }
+        ++p;
+      }
+      s_dos125_echo_buf[elen++] = 13U;
+      s_dos125_echo_buf[elen++] = 10U;
+      (void)setvbuf(tf, (char *)s_dos125_echo_buf, _IOFBF,
+                    sizeof(s_dos125_echo_buf));
+      tf->_flag &= ~(_ISTTY | _EOF | _SFERR | _UNGET);
+      tf->_flag |= _READ | _BINARY;
+      tf->_ptr = s_dos125_echo_buf;
+      tf->_cnt = (int)elen;
+      g_sed_dos_echo_fp = tf;
+      return tf;
     }
-    (void)fputc(13, tf);
-    (void)fputc(10, tf);
-    fclose(tf);
-    tf = fopen(${_SED_GH_DQ}SEDP0000.TMP${_SED_GH_DQ}, ${_SED_GH_DQ}rb${_SED_GH_DQ});
-    g_sed_dos_echo_fp = tf;
-    return tf;
+    {
+      FILE *tf = fopen(${_SED_GH_DQ}SEDP0000.TMP${_SED_GH_DQ}, ${_SED_GH_DQ}wb${_SED_GH_DQ});
+      if (tf == NULL) {
+        return NULL;
+      }
+      while (*p != (char)0) {
+        if (*p != 34 && *p != 39) {
+          (void)fputc((unsigned char)*p, tf);
+        }
+        ++p;
+      }
+      (void)fputc(13, tf);
+      (void)fputc(10, tf);
+      fclose(tf);
+      tf = fopen(${_SED_GH_DQ}SEDP0000.TMP${_SED_GH_DQ}, ${_SED_GH_DQ}rb${_SED_GH_DQ});
+      g_sed_dos_echo_fp = tf;
+      return tf;
+    }
   }
   return popen(cmd, type);
 }
@@ -549,7 +612,9 @@ int sed_watcom_pclose(FILE *fp) {
   if (fp == g_sed_dos_echo_fp) {
     g_sed_dos_echo_fp = NULL;
     (void)fclose(fp);
-    (void)unlink(${_SED_GH_DQ}SEDP0000.TMP${_SED_GH_DQ});
+    if (_osmajor >= 2U) {
+      (void)unlink(${_SED_GH_DQ}SEDP0000.TMP${_SED_GH_DQ});
+    }
     return 0;
   }
   return pclose(fp);
@@ -568,6 +633,27 @@ FILE *sed_watcom_claim_mkstemp_fp(int fd, const char *mode) {
       fp->_flag |= _BINARY;
     }
     return fp;
+  }
+  if (_osmajor < 2U && g_sed_dos125_in_ready != 0 && fd == _fileno(stdin)) {
+    FILE *fp = fopen(${_SED_GH_DQ}CON${_SED_GH_DQ}, ${_SED_GH_DQ}rb${_SED_GH_DQ});
+    if (fp != NULL) {
+      unsigned char *cur_ptr = stdin->_ptr;
+      int cur_cnt = stdin->_cnt;
+      g_sed_dos125_in_ready = 0;
+      stdin->_cnt = 0;
+      (void)setvbuf(fp, (char *)g_sed_dos125_in_buf, _IOFBF,
+                    sizeof(g_sed_dos125_in_buf));
+      fp->_flag &= ~(_ISTTY | _EOF | _SFERR | _UNGET);
+      fp->_flag |= _READ;
+      if (mode != NULL && strchr(mode, 'b') == NULL) {
+        fp->_flag &= ~_BINARY;
+      } else {
+        fp->_flag |= _BINARY;
+      }
+      fp->_ptr = cur_ptr;
+      fp->_cnt = cur_cnt;
+      return fp;
+    }
   }
   return NULL;
 }

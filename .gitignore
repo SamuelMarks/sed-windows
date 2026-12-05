@@ -24,7 +24,9 @@ coverage_*/
 *.ilk
 *.zip
 *.msi
+.vagrant
 .vagrant/
+vagrant/dos/.vagrant
 vagrant/dos/.vagrant/
 vagrant/dos/.watcom/
 vagrant/dos/build_*/

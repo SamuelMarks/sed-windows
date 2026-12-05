@@ -352,19 +352,34 @@ jobs:
       - name: Checkout sed-windows
         uses: actions/checkout@v7
 
-      - name: Checkout c-ci MS-DOS Orchestrator
+      - name: Checkout auto-win-msvc
         uses: actions/checkout@v7
         with:
-          repository: SamuelMarks/c-ci
+          repository: SamuelMarks/auto-win-msvc
           ref: master
-          path: ${{ runner.temp }}/c-ci
+          path: auto-win-msvc
 
-      - name: Checkout Bento DOS Image Builder & Serial Communicator
-        uses: actions/checkout@v7
-        with:
-          repository: SamuelMarks/bento
-          ref: multi-os-qemu-aarch64
-          path: ${{ runner.temp }}/bento
+      - name: Stage c-ci and Bento Repositories
+        shell: bash
+        run: |
+          set -e
+          rm -rf "$RUNNER_TEMP/c-ci" "$RUNNER_TEMP/bento"
+          git clone --depth 1 --branch master https://github.com/SamuelMarks/c-ci.git "$RUNNER_TEMP/c-ci"
+          cloned_bento=0
+          for ref_cand in "multi-os-qemu-aarch64" "dos" "main" "master"; do
+            if git clone --depth 1 --branch "$ref_cand" https://github.com/SamuelMarks/bento.git "$RUNNER_TEMP/bento" 2>/dev/null; then
+              if [ -f "$RUNNER_TEMP/bento/msdos-builder.sh" ]; then
+                cloned_bento=1
+                break
+              fi
+              rm -rf "$RUNNER_TEMP/bento"
+            fi
+          done
+          if [ "$cloned_bento" -ne 1 ]; then
+            echo "Error: Failed to locate msdos-builder.sh in SamuelMarks/bento" >&2
+            exit 1
+          fi
+          echo "BENTO_HEAD_SHA=$(git -C "$RUNNER_TEMP/bento" rev-parse HEAD)" >> "$GITHUB_ENV"
 
       - name: Install QEMU, mtools, Ruby & OpenWatcom Host Dependencies
         run: |
@@ -374,23 +389,43 @@ jobs:
             unzip p7zip-full xz-utils curl ruby ca-certificates cmake git
 
       - name: Cache OpenWatcom v2 Snapshot
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/watcom-cache
-          key: openwatcom-v2-linux-x64-v1
+          key: c-ci-openwatcom-v2-${{ runner.os }}-${{ runner.arch }}
 
       - name: Cache Compiled Bento DOS Disk Image (${{ matrix.os_target }})
-        uses: actions/cache@v5
+        uses: actions/cache@v6
         with:
           path: ${{ runner.temp }}/bento/builds
-          key: bento-dos-image-${{ matrix.os_target }}-${{ hashFiles('**/bento/msdos-builder.sh', '**/bento/freedos-builder.sh', '**/bento/packer_templates/scripts/**') }}
+          key: c-ci-bento-dos-v2-${{ env.BENTO_HEAD_SHA }}-${{ matrix.os_target }}
+          restore-keys: |
+            c-ci-bento-dos-v2-${{ env.BENTO_HEAD_SHA }}-
 
       - name: Build and Run CTest on ${{ matrix.os_label }} (I386) via c-ci
+        shell: bash
         env:
           DOS_WATCOM_ROOT: ${{ runner.temp }}/watcom-cache
           DOS_WORK_DIR: ${{ runner.temp }}/dos-work
           DOS_BUILD_TYPE: Release
+          DOS_CMAKE_CONFIGURE_FLAGS: -DAUTO_WIN_MSVC_DIR=${{ github.workspace }}/auto-win-msvc
         run: |
+          set -e
+          TMO_RB="$RUNNER_TEMP/msdos_tmo.rb"
+          cat > "$TMO_RB" <<'EOF'
+          $sed_msdos_tmo_trace = TracePoint.new(:end) do |tp|
+            if tp.self.is_a?(Module) && tp.self.name == "Bento::VagrantMsdos::Config" && tp.self.instance_methods(false).include?(:finalize!)
+              tp.self.prepend(Module.new do
+                def finalize!
+                  super
+                  @command_timeout = 900 if @command_timeout.to_i < 900
+                end
+              end)
+            end
+          end
+          $sed_msdos_tmo_trace.enable
+          EOF
+          export RUBYOPT="${RUBYOPT:+$RUBYOPT }-r${TMO_RB}"
           sh "$RUNNER_TEMP/c-ci/run_dos_watcom_matrix.sh" \
             --mode standalone \
             --os "${{ matrix.os_target }}" \

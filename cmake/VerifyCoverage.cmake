@@ -32,12 +32,82 @@ Script Parameters
   was compiled with upstream LLVM ``clang`` (generating an ``llvm-cov gcov``
   wrapper) or a version-suffixed ``gcc-<N>`` compiler.
 
+``COMPILER_ID``
+  Optional CMake C compiler identifier (for example ``Clang``, ``AppleClang``,
+  or ``GNU``) forwarded from the build configuration; auto-detected from
+  ``${BUILD_DIR}/CMakeFiles/*/CMakeCCompiler.cmake`` when omitted.
+
+``C_COMPILER``
+  Optional path or command name of the C compiler used to configure
+  ``BUILD_DIR``; auto-detected from
+  ``${BUILD_DIR}/CMakeFiles/*/CMakeCCompiler.cmake`` or ``CMakeCache.txt`` when
+  omitted.
+
 ``RESET_COUNTERS``
   When ``ON``, removes all existing ``*.gcda`` counter files under ``BUILD_DIR``
   before CTest runs so stale object-timestamp counters never mask execution.
 #]=======================================================================]
 
 cmake_minimum_required(VERSION 3.16)
+
+#[[.rst:
+.. command:: _sed_detect_build_compiler
+
+  Resolves the CMake compiler identifier (``Clang``, ``AppleClang``, ``GNU``)
+  and compiler executable path for ``_build_dir`` from explicit ``COMPILER_ID``
+  / ``C_COMPILER`` script variables, ``CMakeFiles/*/CMakeCCompiler.cmake``, or
+  ``CMakeCache.txt``::
+
+    _sed_detect_build_compiler(<build_dir> <out_cid_var> <out_cc_var>)
+#]]
+function(_sed_detect_build_compiler _build_dir _out_cid_var _out_cc_var)
+    set(_cid "")
+    set(_cc "")
+    if(DEFINED COMPILER_ID AND NOT "${COMPILER_ID}" STREQUAL "")
+        set(_cid "${COMPILER_ID}")
+    endif()
+    if(DEFINED C_COMPILER AND NOT "${C_COMPILER}" STREQUAL "")
+        set(_cc "${C_COMPILER}")
+    endif()
+
+    if("${_cid}" STREQUAL "" OR "${_cc}" STREQUAL "")
+        file(GLOB _cc_cmake_files "${_build_dir}/CMakeFiles/*/CMakeCCompiler.cmake")
+        foreach(_ccf IN LISTS _cc_cmake_files)
+            file(READ "${_ccf}" _ccf_txt)
+            if("${_cid}" STREQUAL "" AND _ccf_txt MATCHES [[set\(CMAKE_C_COMPILER_ID "([^"]+)"\)]])
+                set(_cid "${CMAKE_MATCH_1}")
+            endif()
+            if("${_cc}" STREQUAL "" AND _ccf_txt MATCHES [[set\(CMAKE_C_COMPILER "([^"]+)"\)]])
+                set(_cc "${CMAKE_MATCH_1}")
+            endif()
+        endforeach()
+    endif()
+
+    if(("${_cid}" STREQUAL "" OR "${_cc}" STREQUAL "") AND EXISTS "${_build_dir}/CMakeCache.txt")
+        if("${_cc}" STREQUAL "")
+            file(STRINGS "${_build_dir}/CMakeCache.txt" _cache_cc REGEX "^CMAKE_C_COMPILER:[A-Za-z0-9_]+=")
+            if(_cache_cc)
+                list(GET _cache_cc 0 _cc_line)
+                string(REGEX REPLACE "^CMAKE_C_COMPILER:[A-Za-z0-9_]+=" "" _cc "${_cc_line}")
+            endif()
+        endif()
+        if("${_cid}" STREQUAL "" AND NOT "${_cc}" STREQUAL "")
+            get_filename_component(_cc_base "${_cc}" NAME)
+            if(_cc_base MATCHES "^clang")
+                if(APPLE)
+                    set(_cid "AppleClang")
+                else()
+                    set(_cid "Clang")
+                endif()
+            elseif(_cc_base MATCHES "^(gcc|cc)")
+                set(_cid "GNU")
+            endif()
+        endif()
+    endif()
+
+    set(${_out_cid_var} "${_cid}" PARENT_SCOPE)
+    set(${_out_cc_var} "${_cc}" PARENT_SCOPE)
+endfunction()
 
 #[[.rst:
 .. command:: sed_verify_lcov_tracefile
@@ -217,26 +287,53 @@ if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
     set(_gcov_tool_args "")
     if(DEFINED GCOV_TOOL AND NOT "${GCOV_TOOL}" STREQUAL "")
         list(APPEND _gcov_tool_args --gcov-tool "${GCOV_TOOL}")
-    elseif(EXISTS "${BUILD_DIR}/CMakeCache.txt")
-        file(STRINGS "${BUILD_DIR}/CMakeCache.txt" _cache_cid REGEX "^CMAKE_C_COMPILER_ID:INTERNAL=")
-        file(STRINGS "${BUILD_DIR}/CMakeCache.txt" _cache_cc REGEX "^CMAKE_C_COMPILER:(FILEPATH|STRING)=")
-        set(_cc_path "")
-        if(_cache_cc)
-            list(GET _cache_cc 0 _cc_line)
-            string(REGEX REPLACE "^CMAKE_C_COMPILER:(FILEPATH|STRING)=" "" _cc_path "${_cc_line}")
+    else()
+        _sed_detect_build_compiler("${BUILD_DIR}" _det_cid _cc_path)
+        set(_cc_hints "")
+        set(_cc_names "")
+        if(NOT "${_cc_path}" STREQUAL "")
+            get_filename_component(_cc_dir "${_cc_path}" DIRECTORY)
+            get_filename_component(_cc_name "${_cc_path}" NAME)
+            list(APPEND _cc_names "${_cc_name}")
+            if(NOT "${_cc_dir}" STREQUAL "")
+                list(APPEND _cc_hints "${_cc_dir}")
+            endif()
+            if(EXISTS "${_cc_path}")
+                get_filename_component(_cc_real "${_cc_path}" REALPATH)
+                get_filename_component(_cc_real_dir "${_cc_real}" DIRECTORY)
+                get_filename_component(_cc_real_name "${_cc_real}" NAME)
+                list(APPEND _cc_names "${_cc_real_name}")
+                if(NOT "${_cc_real_dir}" STREQUAL "")
+                    list(APPEND _cc_hints "${_cc_real_dir}")
+                endif()
+            endif()
         endif()
-        if(_cache_cid MATCHES "=Clang$" AND NOT APPLE)
+        if(_det_cid MATCHES "^(Clang|AppleClang)$")
             set(_llvm_cov_candidates "")
-            if(_cc_path)
-                get_filename_component(_cc_dir "${_cc_path}" DIRECTORY)
-                get_filename_component(_cc_name "${_cc_path}" NAME)
-                if(_cc_name MATCHES "^clang(-[0-9]+)?$")
+            foreach(_nm IN LISTS _cc_names)
+                if(_nm MATCHES "^clang(-[0-9]+)$")
                     list(APPEND _llvm_cov_candidates "llvm-cov${CMAKE_MATCH_1}")
                 endif()
-                list(APPEND _llvm_cov_candidates "llvm-cov")
-                find_program(_SED_LLVM_COV NAMES ${_llvm_cov_candidates} HINTS "${_cc_dir}")
-            else()
-                find_program(_SED_LLVM_COV NAMES llvm-cov)
+            endforeach()
+            foreach(_hd IN LISTS _cc_hints)
+                if(_hd MATCHES [[llvm-([0-9]+)]])
+                    list(APPEND _llvm_cov_candidates "llvm-cov-${CMAKE_MATCH_1}")
+                endif()
+            endforeach()
+            list(APPEND _llvm_cov_candidates "llvm-cov")
+            list(REMOVE_DUPLICATES _llvm_cov_candidates)
+            find_program(_SED_LLVM_COV NAMES ${_llvm_cov_candidates} HINTS ${_cc_hints})
+            if(NOT _SED_LLVM_COV AND APPLE)
+                execute_process(
+                    COMMAND xcrun --find llvm-cov
+                    RESULT_VARIABLE _xc_rc
+                    OUTPUT_VARIABLE _xc_out
+                    OUTPUT_STRIP_TRAILING_WHITESPACE
+                    ERROR_QUIET
+                )
+                if(_xc_rc EQUAL 0 AND EXISTS "${_xc_out}")
+                    set(_SED_LLVM_COV "${_xc_out}")
+                endif()
             endif()
             if(_SED_LLVM_COV)
                 set(_wrapper "${BUILD_DIR}/sed_llvm_gcov.sh")
@@ -248,16 +345,22 @@ if(CMAKE_SCRIPT_MODE_FILE STREQUAL CMAKE_CURRENT_LIST_FILE)
                         WORLD_READ WORLD_EXECUTE
                 )
                 list(APPEND _gcov_tool_args --gcov-tool "${_wrapper}")
+            elseif(NOT APPLE)
+                message(FATAL_ERROR
+                    "[VerifyCoverage] Build in '${BUILD_DIR}' used Clang ('${_cc_path}'), "
+                    "but no matching llvm-cov binary (${_llvm_cov_candidates}) was found."
+                )
             endif()
-        elseif(_cache_cid MATCHES "=GNU$" AND _cc_path)
-            get_filename_component(_cc_dir "${_cc_path}" DIRECTORY)
-            get_filename_component(_cc_name "${_cc_path}" NAME)
-            if(_cc_name MATCHES "^gcc(-[0-9]+)$")
-                find_program(_SED_VER_GCOV NAMES "gcov${CMAKE_MATCH_1}" HINTS "${_cc_dir}")
-                if(_SED_VER_GCOV)
-                    list(APPEND _gcov_tool_args --gcov-tool "${_SED_VER_GCOV}")
+        elseif(_det_cid STREQUAL "GNU")
+            foreach(_nm IN LISTS _cc_names)
+                if(_nm MATCHES "^gcc(-[0-9]+)$")
+                    find_program(_SED_VER_GCOV NAMES "gcov${CMAKE_MATCH_1}" HINTS ${_cc_hints})
+                    if(_SED_VER_GCOV)
+                        list(APPEND _gcov_tool_args --gcov-tool "${_SED_VER_GCOV}")
+                        break()
+                    endif()
                 endif()
-            endif()
+            endforeach()
         endif()
     endif()
 
