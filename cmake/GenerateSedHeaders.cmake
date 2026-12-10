@@ -1277,7 +1277,6 @@ _SED_STATIC_INLINE int _sed_watcom_setmode(int fd, int mode) {
   }
   return rc;
 }
-#undef fstat
 _SED_STATIC_INLINE int _sed_watcom_fstat(int fd, struct stat *st) {
   int rc;
   if (fd >= 0 && st != NULL && _osmajor < 2) {

@@ -40,6 +40,12 @@ repos:
 
   - repo: local
     hooks:
+      - id: forbid-patch-and-diff-files
+        name: Forbid committed .patch and .diff files (zero-patch upstream policy)
+        entry: Committed .patch/.diff files are forbidden; use auto-win-msvc and cdd-c-transform out-of-tree
+        language: fail
+        files: '\.(patch|diff)$'
+
       - id: forbid-non-test-c-sources
         name: Forbid committed .c/.h files outside tests/ (use auto-win-msvc)
         entry: Committed .c/.h/.h.in files outside tests/ are forbidden; polyfill in auto-win-msvc or generate at build time

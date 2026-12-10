@@ -101,15 +101,18 @@ if(DEFINED ENV{GIT_CONFIG_COUNT})
     unset(ENV{GIT_CONFIG_COUNT})
 endif()
 
+get_filename_component(_AWM_SIBLING_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../auto-win-msvc" ABSOLUTE)
 if(DEFINED FETCHCONTENT_SOURCE_DIR_AUTO_WIN_MSVC AND NOT "${FETCHCONTENT_SOURCE_DIR_AUTO_WIN_MSVC}" STREQUAL "")
     set(_AWM_DEFAULT_DIR "${FETCHCONTENT_SOURCE_DIR_AUTO_WIN_MSVC}")
 elseif(DEFINED ENV{AUTO_WIN_MSVC_DIR} AND NOT "$ENV{AUTO_WIN_MSVC_DIR}" STREQUAL "")
     set(_AWM_DEFAULT_DIR "$ENV{AUTO_WIN_MSVC_DIR}")
+elseif(EXISTS "${_AWM_SIBLING_DIR}/CMakeLists.txt")
+    set(_AWM_DEFAULT_DIR "${_AWM_SIBLING_DIR}")
 else()
     set(_AWM_DEFAULT_DIR "")
 endif()
 set(AUTO_WIN_MSVC_DIR "${_AWM_DEFAULT_DIR}" CACHE PATH
-    "Optional path to local auto-win-msvc checkout; when empty, fetches latest origin/master")
+    "Optional path to local auto-win-msvc checkout; when empty, fetches certified revision")
 set(_AWM_LOCAL_DIR "${AUTO_WIN_MSVC_DIR}")
 
 if(SED_STATIC_CRT)
@@ -130,18 +133,10 @@ if(NOT AUTO_WIN_MSVC_USE_REMOTE AND NOT "${_AWM_LOCAL_DIR}" STREQUAL "" AND EXIS
         SOURCE_DIR "${_AWM_LOCAL_DIR}"
     )
 else()
-    if(NOT FETCHCONTENT_UPDATES_DISCONNECTED)
-        set(FETCHCONTENT_UPDATES_DISCONNECTED_AUTO_WIN_MSVC OFF CACHE BOOL
-            "Always update auto-win-msvc from latest remote origin/master" FORCE)
-        file(REMOVE
-            "${CMAKE_BINARY_DIR}/CMakeFiles/fc-stamp/auto_win_msvc/update.stamp"
-            "${FETCHCONTENT_BASE_DIR}/auto_win_msvc-stamp/update.stamp"
-        )
-    endif()
     FetchContent_Declare(
         auto_win_msvc
         GIT_REPOSITORY "https://github.com/SamuelMarks/auto-win-msvc.git"
-        GIT_TAG "origin/master"
+        GIT_TAG "7c663269c7d511fc4a0f3e33bd6a20d6fde66a55"
         GIT_REMOTE_UPDATE_STRATEGY CHECKOUT
         GIT_SHALLOW FALSE
     )
@@ -367,6 +362,11 @@ if(SED_ENABLE_COVERAGE)
     endif()
 endif()
 
+if(NOT MSVC AND NOT SED_TARGET_DOS)
+    include(CheckCCompilerFlag)
+    check_c_compiler_flag("-Wno-c23-extensions" SED_HAS_WNO_C23_EXTENSIONS)
+endif()
+
 function(_sed_configure_upstream_target _tgt)
     if(SED_TARGET_DOS)
         target_include_directories(${_tgt} BEFORE PRIVATE
@@ -402,17 +402,18 @@ function(_sed_configure_upstream_target _tgt)
             MSVC_RUNTIME_LIBRARY "${_sed_crt}"
         )
         target_compile_options(${_tgt} PRIVATE
+            /W4 /WX
             /utf-8
             "/FI${SED_GEN_DIR}/config.h"
-            /wd4018 /wd4090 /wd4100 /wd4101 /wd4116 /wd4127 /wd4146
-            /wd4200 /wd4244 /wd4245 /wd4267 /wd4389 /wd4456
+            /wd4018 /wd4090 /wd4100 /wd4101 /wd4116 /wd4127 /wd4146 /wd4189
+            /wd4200 /wd4244 /wd4245 /wd4267 /wd4308 /wd4389 /wd4456
             /wd4457 /wd4459 /wd4701 /wd4702 /wd4706 /wd4996
         )
     elseif(SED_TARGET_DOS)
         target_compile_definitions(${_tgt} PRIVATE OPENWATCOM_COMPAT_H=1)
         target_compile_options(${_tgt} PRIVATE
             -bt=dos -mf -3r -ot -s -zm -d0 -za99 -ze -aa -zq
-            -wcd=124 -wcd=136 -wcd=201 -wcd=202 -wcd=303
+            -wcd=107 -wcd=124 -wcd=136 -wcd=201 -wcd=202 -wcd=302 -wcd=303
             "-fi=${SED_GEN_DIR}/config.h"
         )
     else()
@@ -426,6 +427,7 @@ function(_sed_configure_upstream_target _tgt)
             -include "${SED_GEN_DIR}/config.h"
             -Wno-unused-parameter
             -Wno-sign-compare
+            $<$<BOOL:${SED_HAS_WNO_C23_EXTENSIONS}>:-Wno-c23-extensions>
         )
     endif()
 endfunction()
