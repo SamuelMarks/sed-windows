@@ -6,10 +6,11 @@ Top-level CMake build orchestration for ``sed-windows``: Native Windows (MSVC)
 and 32-bit Protected-Mode MS-DOS (OpenWatcom v2) ports of GNU ``sed`` ``4.10``.
 
 Orchestrates locating or fetching upstream GNU ``sed`` ``4.10``, deterministic
-build-time header and SHA-256 manifest generation (``GenerateSedHeaders``),
-POSIX/DOS/MSVC polyfill linking via ``auto-win-msvc``, strict ISO C89 test
-suite compilation and execution, C coverage instrumentation, and CPack
-packaging (``ZIP``, ``NSIS``, ``WIX``).
+build-time header, template, and SHA-256 manifest generation via
+``cdd-c-transform`` (``GenerateSedHeaders``), out-of-tree CST C source lowering
+and POSIX/DOS/MSVC polyfill linking via unpinned ``auto-win-msvc`` (``master``),
+strict ISO C89 test suite compilation and execution, C coverage instrumentation,
+and CPack packaging (``ZIP``, ``NSIS``, ``WIX``).
 
 Options and Cache Variables
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^
@@ -28,8 +29,9 @@ Options and Cache Variables
   or dynamically (``/MD`` / ``/MDd``) when ``OFF``.
 
 ``AUTO_WIN_MSVC_DIR``
-  Optional path to a local ``auto-win-msvc`` checkout; when empty (default),
-  fetches the latest remote ``origin/master`` via ``FetchContent``.
+  Optional path to a local ``auto-win-msvc`` checkout (defaults to
+  ``./auto-win-msvc`` or sibling ``../auto-win-msvc`` when present); when empty,
+  fetches the latest unpinned remote ``origin/master`` via ``FetchContent``.
 
 ``AUTO_WIN_MSVC_USE_REMOTE``
   Force fetching the latest remote ``auto-win-msvc`` ``origin/master`` even when
@@ -95,24 +97,40 @@ if(WATCOM OR CMAKE_SYSTEM_NAME STREQUAL "DOS" OR CMAKE_C_COMPILER_ID MATCHES "Wa
 endif()
 
 # -----------------------------------------------------------------------------
-# 1. Fetch Latest auto-win-msvc master (or Use Explicit AUTO_WIN_MSVC_DIR)
+# 1. Fetch Latest Unpinned auto-win-msvc master (or Use Local AUTO_WIN_MSVC_DIR)
 # -----------------------------------------------------------------------------
-if(DEFINED ENV{GIT_CONFIG_COUNT})
-    unset(ENV{GIT_CONFIG_COUNT})
-endif()
+foreach(_sed_git_env
+    GIT_ALTERNATE_OBJECT_DIRECTORIES
+    GIT_CONFIG
+    GIT_CONFIG_PARAMETERS
+    GIT_CONFIG_COUNT
+    GIT_OBJECT_DIRECTORY
+    GIT_DIR
+    GIT_WORK_TREE
+    GIT_IMPLICIT_WORK_TREE
+    GIT_INDEX_FILE
+    GIT_COMMON_DIR
+)
+    if(DEFINED ENV{${_sed_git_env}})
+        unset(ENV{${_sed_git_env}})
+    endif()
+endforeach()
 
+get_filename_component(_AWM_IN_TREE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/auto-win-msvc" ABSOLUTE)
 get_filename_component(_AWM_SIBLING_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../auto-win-msvc" ABSOLUTE)
 if(DEFINED FETCHCONTENT_SOURCE_DIR_AUTO_WIN_MSVC AND NOT "${FETCHCONTENT_SOURCE_DIR_AUTO_WIN_MSVC}" STREQUAL "")
     set(_AWM_DEFAULT_DIR "${FETCHCONTENT_SOURCE_DIR_AUTO_WIN_MSVC}")
 elseif(DEFINED ENV{AUTO_WIN_MSVC_DIR} AND NOT "$ENV{AUTO_WIN_MSVC_DIR}" STREQUAL "")
     set(_AWM_DEFAULT_DIR "$ENV{AUTO_WIN_MSVC_DIR}")
+elseif(EXISTS "${_AWM_IN_TREE_DIR}/CMakeLists.txt")
+    set(_AWM_DEFAULT_DIR "${_AWM_IN_TREE_DIR}")
 elseif(EXISTS "${_AWM_SIBLING_DIR}/CMakeLists.txt")
     set(_AWM_DEFAULT_DIR "${_AWM_SIBLING_DIR}")
 else()
     set(_AWM_DEFAULT_DIR "")
 endif()
 set(AUTO_WIN_MSVC_DIR "${_AWM_DEFAULT_DIR}" CACHE PATH
-    "Optional path to local auto-win-msvc checkout; when empty, fetches certified revision")
+    "Optional path to local auto-win-msvc checkout; when empty, fetches latest origin/master")
 set(_AWM_LOCAL_DIR "${AUTO_WIN_MSVC_DIR}")
 
 if(SED_STATIC_CRT)
@@ -121,6 +139,7 @@ else()
     set(AUTO_WIN_MSVC_CRT "Shared" CACHE STRING "auto-win-msvc CRT linkage" FORCE)
 endif()
 
+set(_SED_SAVED_BUILD_TESTING "${BUILD_TESTING}")
 set(BUILD_TESTING OFF)
 set(AUTO_WIN_MSVC_BUILD_TESTING OFF)
 set(BUILD_SHARED_LIBS OFF)
@@ -133,17 +152,26 @@ if(NOT AUTO_WIN_MSVC_USE_REMOTE AND NOT "${_AWM_LOCAL_DIR}" STREQUAL "" AND EXIS
         SOURCE_DIR "${_AWM_LOCAL_DIR}"
     )
 else()
+    if(NOT FETCHCONTENT_UPDATES_DISCONNECTED)
+        set(FETCHCONTENT_UPDATES_DISCONNECTED_AUTO_WIN_MSVC OFF CACHE BOOL
+            "Always update auto-win-msvc from latest remote origin/master" FORCE)
+        file(REMOVE
+            "${CMAKE_BINARY_DIR}/CMakeFiles/fc-stamp/auto_win_msvc/update.stamp"
+            "${FETCHCONTENT_BASE_DIR}/auto_win_msvc-stamp/update.stamp"
+        )
+    endif()
     FetchContent_Declare(
         auto_win_msvc
         GIT_REPOSITORY "https://github.com/SamuelMarks/auto-win-msvc.git"
-        GIT_TAG "7c663269c7d511fc4a0f3e33bd6a20d6fde66a55"
+        GIT_TAG "origin/master"
         GIT_REMOTE_UPDATE_STRATEGY CHECKOUT
         GIT_SHALLOW FALSE
     )
 endif()
 FetchContent_MakeAvailable(auto_win_msvc)
 
-unset(BUILD_TESTING)
+set(BUILD_TESTING "${_SED_SAVED_BUILD_TESTING}")
+unset(_SED_SAVED_BUILD_TESTING)
 unset(AUTO_WIN_MSVC_BUILD_TESTING)
 unset(BUILD_SHARED_LIBS)
 
@@ -177,12 +205,13 @@ endif()
 message(STATUS "[sed-windows] Upstream GNU sed 4.10 source dir: ${SED_SOURCE_DIR}")
 
 # -----------------------------------------------------------------------------
-# 3. Generate Build-Time Headers & SHA-256 Manifest in ${CMAKE_BINARY_DIR}
+# 3. Generate Build-Time Headers & SHA-256 Manifest via cdd-c-transform
 # -----------------------------------------------------------------------------
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/GenerateSedHeaders.cmake")
 
 sed_extract_upstream_version("${SED_SOURCE_DIR}" SED_VERSION)
 set(SED_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/sed_generated")
+set(SED_TRANSFORM_DIR "${CMAKE_CURRENT_BINARY_DIR}/transformed_upstream")
 
 set(_GEN_FLAGS "")
 if(SED_TARGET_DOS)
@@ -214,7 +243,7 @@ sed_generate_build_files(
 )
 
 # -----------------------------------------------------------------------------
-# 4. Define Unmodified Upstream Source Lists (GNU sed 4.10)
+# 4. Define Unmodified Upstream Source Lists & Transform via cdd-c-transform
 # -----------------------------------------------------------------------------
 set(SED_GNULIB_REL_SOURCES
     acl-errno-valid.c
@@ -330,22 +359,66 @@ set(SED_CORE_RAW_SOURCES
     "${SED_SOURCE_DIR}/sed/utils.c"
 )
 
+set(_SED_TRANSFORM_INCLUDE_DIRS
+    "${SED_GEN_DIR}"
+    "${SED_SOURCE_DIR}"
+    "${SED_SOURCE_DIR}/sed"
+    "${SED_SOURCE_DIR}/lib"
+)
+
 if(SED_TARGET_DOS)
+    set(_SED_DOS_COMPOUND_LIT_SOURCES
+        "${SED_SOURCE_DIR}/lib/localeinfo.c"
+        "${SED_SOURCE_DIR}/lib/malloc/dynarray_finalize.c"
+        "${SED_SOURCE_DIR}/lib/regex.c"
+        "${SED_SOURCE_DIR}/lib/stat-time.c"
+    )
+    list(REMOVE_ITEM SED_GNULIB_RAW_SOURCES ${_SED_DOS_COMPOUND_LIT_SOURCES})
     auto_win_msvc_transform_sources(
-        SOURCE_ROOT "${SED_SOURCE_DIR}/lib"
-        OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/transformed_lib"
+        SOURCE_ROOT "${SED_SOURCE_DIR}"
+        OUTPUT_DIR "${SED_TRANSFORM_DIR}"
         OUTPUT_VAR SED_GNULIB_ACTIVE_SOURCES
+        TARGET_PROFILE "iso-c99"
+        INCLUDE_DIRS ${_SED_TRANSFORM_INCLUDE_DIRS}
+        EXTRA_ARGS "--passes=macros,gnu,c_lowering"
         SOURCES ${SED_GNULIB_RAW_SOURCES}
     )
     auto_win_msvc_transform_sources(
-        SOURCE_ROOT "${SED_SOURCE_DIR}/sed"
-        OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/transformed_sed"
+        SOURCE_ROOT "${SED_SOURCE_DIR}"
+        OUTPUT_DIR "${SED_TRANSFORM_DIR}"
+        OUTPUT_VAR _SED_DOS_CL_ACTIVE_SOURCES
+        TARGET_PROFILE "watcom"
+        INCLUDE_DIRS ${_SED_TRANSFORM_INCLUDE_DIRS}
+        EXTRA_ARGS "--passes=macros,c_lowering"
+        SOURCES ${_SED_DOS_COMPOUND_LIT_SOURCES}
+    )
+    list(APPEND SED_GNULIB_ACTIVE_SOURCES ${_SED_DOS_CL_ACTIVE_SOURCES})
+    auto_win_msvc_transform_sources(
+        SOURCE_ROOT "${SED_SOURCE_DIR}"
+        OUTPUT_DIR "${SED_TRANSFORM_DIR}"
         OUTPUT_VAR SED_CORE_ACTIVE_SOURCES
+        TARGET_PROFILE "iso-c99"
+        INCLUDE_DIRS ${_SED_TRANSFORM_INCLUDE_DIRS}
+        EXTRA_ARGS "--passes=macros,gnu,c_lowering"
         SOURCES ${SED_CORE_RAW_SOURCES}
     )
 else()
-    set(SED_GNULIB_ACTIVE_SOURCES ${SED_GNULIB_RAW_SOURCES})
-    set(SED_CORE_ACTIVE_SOURCES ${SED_CORE_RAW_SOURCES})
+    auto_win_msvc_transform_sources(
+        SOURCE_ROOT "${SED_SOURCE_DIR}"
+        OUTPUT_DIR "${SED_TRANSFORM_DIR}"
+        OUTPUT_VAR SED_GNULIB_ACTIVE_SOURCES
+        INCLUDE_DIRS ${_SED_TRANSFORM_INCLUDE_DIRS}
+        EXTRA_ARGS "--passes=c_lowering"
+        SOURCES ${SED_GNULIB_RAW_SOURCES}
+    )
+    auto_win_msvc_transform_sources(
+        SOURCE_ROOT "${SED_SOURCE_DIR}"
+        OUTPUT_DIR "${SED_TRANSFORM_DIR}"
+        OUTPUT_VAR SED_CORE_ACTIVE_SOURCES
+        INCLUDE_DIRS ${_SED_TRANSFORM_INCLUDE_DIRS}
+        EXTRA_ARGS "--passes=c_lowering"
+        SOURCES ${SED_CORE_RAW_SOURCES}
+    )
 endif()
 
 # -----------------------------------------------------------------------------
@@ -368,23 +441,15 @@ if(NOT MSVC AND NOT SED_TARGET_DOS)
 endif()
 
 function(_sed_configure_upstream_target _tgt)
-    if(SED_TARGET_DOS)
-        target_include_directories(${_tgt} BEFORE PRIVATE
-            "${SED_GEN_DIR}"
-            "${CMAKE_CURRENT_BINARY_DIR}/transformed_sed"
-            "${CMAKE_CURRENT_BINARY_DIR}/transformed_lib"
-            "${SED_SOURCE_DIR}"
-            "${SED_SOURCE_DIR}/sed"
-            "${SED_SOURCE_DIR}/lib"
-        )
-    else()
-        target_include_directories(${_tgt} BEFORE PRIVATE
-            "${SED_GEN_DIR}"
-            "${SED_SOURCE_DIR}"
-            "${SED_SOURCE_DIR}/sed"
-            "${SED_SOURCE_DIR}/lib"
-        )
-    endif()
+    target_include_directories(${_tgt} BEFORE PRIVATE
+        "${SED_GEN_DIR}"
+        "${SED_TRANSFORM_DIR}"
+        "${SED_TRANSFORM_DIR}/sed"
+        "${SED_TRANSFORM_DIR}/lib"
+        "${SED_SOURCE_DIR}"
+        "${SED_SOURCE_DIR}/sed"
+        "${SED_SOURCE_DIR}/lib"
+    )
 
     target_compile_definitions(${_tgt} PRIVATE HAVE_CONFIG_H=1)
 
@@ -530,19 +595,22 @@ if(BUILD_TESTING)
     target_link_libraries(sed_test_inproc PUBLIC libsed_testable sed_test_harness)
     _sed_apply_strict_c89_flags(sed_test_inproc)
 
-    set(_SED_C89_TESTS
-        t_hygien:test_upstream_immutability.c
-        t_cli:test_sed_cli_options.c
-        t_cmds:test_sed_addresses_cmds.c
-        t_reg410:test_sed_410_regressions.c
-        t_white:test_sed_whitebox.c
+    set(_SED_C89_TEST_EXES
+        t_hygien
+        t_cli
+        t_cmds
+        t_reg410
+        t_white
+    )
+    set(_SED_C89_TEST_SRCS
+        test_upstream_immutability.c
+        test_sed_cli_options.c
+        test_sed_addresses_cmds.c
+        test_sed_410_regressions.c
+        test_sed_whitebox.c
     )
 
-    foreach(_spec IN LISTS _SED_C89_TESTS)
-        string(REPLACE ":" ";" _parts "${_spec}")
-        list(GET _parts 0 _exe_name)
-        list(GET _parts 1 _src_file)
-
+    foreach(_exe_name _src_file IN ZIP_LISTS _SED_C89_TEST_EXES _SED_C89_TEST_SRCS)
         add_executable(${_exe_name})
         target_sources(${_exe_name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests/${_src_file}")
         _sed_apply_strict_c89_flags(${_exe_name})

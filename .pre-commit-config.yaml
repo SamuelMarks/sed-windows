@@ -46,6 +46,19 @@ repos:
         language: fail
         files: '\.(patch|diff)$'
 
+      - id: forbid-patch-commands
+        name: Forbid PATCH_COMMAND and git apply in build/CI files
+        entry: '\bPATCH_COMMAND\b|git[ \t]+apply\b'
+        language: pygrep
+        files: '(^CMakeLists\.txt$|\.cmake$|\.ya?ml$|\.sh$|\.bat$)'
+        exclude: '^\.pre-commit-config\.yaml$'
+
+      - id: forbid-cmake-string-replace
+        name: Forbid CMake string REPLACE/CONFIGURE patching in build & header generation
+        entry: '^[ \t]*string[ \t]*\([ \t]*(REGEX[ \t]+)?(REPLACE|CONFIGURE)\b'
+        language: pygrep
+        files: '^(CMakeLists\.txt|cmake/GenerateSedHeaders\.cmake)$'
+
       - id: forbid-non-test-c-sources
         name: Forbid committed .c/.h files outside tests/ (use auto-win-msvc)
         entry: Committed .c/.h/.h.in files outside tests/ are forbidden; polyfill in auto-win-msvc or generate at build time
